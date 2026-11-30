@@ -3,6 +3,8 @@ import { build } from 'esbuild'
 import { zipSync } from 'fflate'
 
 const output = 'dist/quarto-adapter'
+const licenseFiles = ['LICENSE', 'THIRD-PARTY-NOTICES.txt']
+const licenses = await Promise.all(licenseFiles.map(file => readFile(file, 'utf8')))
 await mkdir(output, { recursive: true })
 await build({
   entryPoints: ['src/main.ts'],
@@ -12,9 +14,10 @@ await build({
   target: 'es2022',
   external: ['obsidian', '@codemirror/*', '@lezer/*'],
   minify: true,
-  legalComments: 'none'
+  legalComments: 'none',
+  footer: { js: JSON.stringify(licenses.join('\n\n')) }
 })
-const assets = ['manifest.json', 'styles.css', 'THIRD-PARTY-NOTICES.txt']
+const assets = ['manifest.json', 'styles.css', ...licenseFiles]
 await Promise.all(assets.map(file => copyFile(file, `${output}/${file}`)))
 const entries = await Promise.all([...assets, 'main.js'].map(async file =>
   [`quarto-adapter/${file}`, await readFile(`${output}/${file}`)]))
