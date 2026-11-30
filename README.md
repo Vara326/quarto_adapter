@@ -4,13 +4,17 @@ Quarto Adapter 让你直接在 Obsidian 里编辑和阅读 Quarto 文档（`.qmd
 
 ## 安装
 
-解压 `quarto-adapter.zip`，将其中的 `quarto-adapter` 文件夹放入笔记库的 `.obsidian/plugins/` 目录。打开 Obsidian 的「设置 → 第三方插件」，刷新列表并启用 **Quarto Adapter**。
+从 GitHub 下载[最新版安装包](https://github.com/Vara326/quarto_adapter/releases/latest/download/quarto-adapter.zip)。解压后，将其中的 `quarto-adapter` 文件夹放入笔记库的 `.obsidian/plugins/` 目录。打开 Obsidian 的「设置 → 第三方插件」，刷新列表并启用 **Quarto Adapter**。
 
 ## 新建和编辑笔记
 
 点击文件列表中的 `.qmd` 文件即可打开。要新建笔记，右键点击目标文件夹，选择「新建 Quarto 笔记」，或在命令面板中运行同名命令。
 
 写作时可以使用 Obsidian 的实时预览。把光标移到要修改的那一行，就能编辑其中的 Quarto 标记。切换到源码模式可以查看完整原文。
+
+下图是同一份观测笔记。左侧编辑 Quarto 源码，右侧查看排版后的表格、交叉引用和提示框。
+
+![Obsidian 并排显示发芽观测笔记的 Quarto 源码和阅读视图](assets/obsidian-quarto.png)
 
 文件列表也会标出 R Markdown 文件（`.Rmd` 和 `.rmarkdown`）。如果其他插件已经接管了这些文件，仍会使用原来的视图打开。
 
@@ -29,3 +33,7 @@ Obsidian 的搜索可以查找 `.qmd` 正文，大纲可以跳转到各级标题
 在正文中输入 `@` 可以补全章节、图表和公式的标签。如果文档通过 `bibliography` 指定了文献库，或在 `references` 中列出了文献，也可以用 `@` 选择要引用的文献。
 
 要在整个笔记库里查找引用目标，打开命令面板，选择「跳转到 Quarto 标签」，然后按标签、标题或文件名搜索。
+
+## 许可证
+
+Quarto Adapter 采用 [MIT 许可证](LICENSE)。插件依赖的版权和许可条款见[第三方声明](THIRD-PARTY-NOTICES.txt)。
