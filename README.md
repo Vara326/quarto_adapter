@@ -16,7 +16,7 @@
 | --- | --- |
 | `::: {.callout-tip collapse="true"}` | 实时预览标出提示框正文。阅读视图支持五类 Quarto 提示框、标题、折叠和嵌套。 |
 | `![样本分布](plot.png){#fig-sample width=60% fig-align="center"}` | 显示图片和图题，阅读视图使用指定的尺寸与对齐方式。 |
-| `## 方法 {#sec-methods}`、`@fig-sample`、`@eq-model` | 标题在大纲中显示为「方法」。点击交叉引用即可定位到命名的章节、图表、公式或代码单元。 |
+| `## 方法 {#sec-methods}`、`@fig-sample`、`@eq-model` | 标题在大纲中显示为「方法」。交叉引用带细点状下划线，点击可跳到对应的章节、图表、公式或代码单元。 |
 | `[术语]{.underline}`、`H~2~O`、`x^2^` | 显示行内样式、下标和上标，也支持 `.smallcaps`、`.mark` 和常用的文字样式属性。 |
 | `::: {#thm-limit}`、`::: {.panel-tabset}`、`::: {.columns}` | 阅读视图显示定理类区块、可切换的页签和分栏。 |
 | 围栏代码块中的 `{r}`、`{python}` 和 `#\| label: fig-fit` | 显示源码和单元选项。Obsidian 自带相应语言的 Prism 语法时，实时预览和阅读视图都有代码着色。 |

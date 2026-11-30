@@ -42,7 +42,16 @@
 .qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
 .qmd-editor-figure .image-embed { width: var(--qmd-width, auto); max-width: 100%; }
 .qmd-editor-figure .image-embed img { max-width: 100%; }
-.qmd-reference { color: var(--link-color); text-decoration: var(--link-decoration); cursor: pointer; }
+a.qmd-reference {
+  color: var(--link-color);
+  text-decoration: underline dotted 1px;
+  text-underline-offset: .2em;
+  cursor: pointer;
+}
+a.qmd-reference:is(:hover, :focus-visible) {
+  color: var(--link-color-hover);
+  text-decoration-style: solid;
+}
 .qmd-underline { text-decoration: underline; }
 .qmd-smallcaps { font-variant: small-caps; }
 .qmd-strikeout { text-decoration: line-through; }
