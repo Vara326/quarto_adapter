@@ -2,6 +2,10 @@ import { around } from 'monkey-around'
 import { EditorSuggest, FuzzySuggestModal, MarkdownView, Notice, parseLinktext, Plugin, TFile,
   type Editor, type EditorPosition, type EditorSuggestContext, type Workspace } from 'obsidian'
 import { isQmd, NoteIndex, type Destination } from './indexing'
+import type { ProjectFiles } from './projects'
+import { resolvePath } from './metadata'
+import { Bibliographies } from './citations'
+import { parseDocument, type QuartoDocument } from './syntax'
 
 class DestinationPicker extends FuzzySuggestModal<Destination> {
   constructor(plugin: Plugin, private items: Destination[], private choose: (item: Destination) => void) {
@@ -13,34 +17,48 @@ class DestinationPicker extends FuzzySuggestModal<Destination> {
   onChooseItem(item: Destination) { this.choose(item) }
 }
 
-class ReferenceSuggest extends EditorSuggest<Destination> {
-  constructor(plugin: Plugin, private index: NoteIndex) { super(plugin.app) }
+interface ReferenceItem { id: string, title: string, path: string }
+
+class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
+  private bibliography: Bibliographies
+  constructor(plugin: Plugin, private index: NoteIndex, private document: (editor: Editor, file: TFile) => QuartoDocument) {
+    super(plugin.app)
+    this.bibliography = new Bibliographies(plugin.app.vault)
+  }
   onTrigger(cursor: EditorPosition, editor: Editor, file: TFile | null) {
-    if (!isQmd(file?.path)) return null
-    const m = /(?:^|[\s[(，。；（])@([\p{L}\p{N}_:.-]*)$/u.exec(editor.getLine(cursor.line).slice(0, cursor.ch))
-    if (!m) return null
+    if (!file || !isQmd(file.path)) return null
+    const m = /(?:^|[\s[(;，。；（])-?@([\p{L}\p{N}_:.+/-]*)$/u.exec(editor.getLine(cursor.line).slice(0, cursor.ch))
+    if (!m || this.document(editor, file).literals.has(cursor.line)) return null
     return { start: { line: cursor.line, ch: cursor.ch - m[1].length }, end: cursor, query: m[1] }
   }
-  getSuggestions(context: EditorSuggestContext) {
-    return this.index.suggestions(context.query, context.file, 40)
+  async getSuggestions(context: EditorSuggestContext) {
+    const { file, editor, query } = context
+    const labels = this.index.suggestions(query, file, 40).map(({ id, title, file }) => ({ id, title, path: file.path }))
+    if (labels.length === 40) return labels
+    const citations = await this.bibliography.suggestions(this.document(editor, file), file, query, 40 - labels.length)
+    return labels.concat(citations.filter(item => !labels.some(label => label.id === item.id)))
   }
-  renderSuggestion(item: Destination, el: HTMLElement) {
+  renderSuggestion(item: ReferenceItem, el: HTMLElement) {
     el.createDiv({ text: '@' + item.id })
-    el.createEl('small', { text: [item.title, item.file.path].filter(Boolean).join(' · ') })
+    el.createEl('small', { text: [item.title, item.path].filter(Boolean).join(' · ') })
   }
-  selectSuggestion(item: Destination) {
+  selectSuggestion(item: ReferenceItem) {
     const ctx = this.context
     if (ctx) ctx.editor.replaceRange(item.id, ctx.start, ctx.end)
   }
 }
 
 export class Navigation {
-  constructor(private plugin: Plugin, private index: NoteIndex) {}
+  readonly editorDocuments = new WeakMap<Editor, { path: string, doc: QuartoDocument }>()
+  constructor(private plugin: Plugin, private index: NoteIndex, private projects: ProjectFiles) {}
 
   start() {
     const nav = this
     const { plugin } = this
-    plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index))
+    plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, (editor, file) => {
+      const active = this.editorDocuments.get(editor)
+      return active?.path === file.path ? active.doc : parseDocument(editor.getValue(), this.projects.forFile(file.path), file.path)
+    }))
     plugin.addCommand({ id: 'go-to-label', name: '跳转到 Quarto 标签', callback: () => this.pick(this.index.all(), false) })
     plugin.register(around(plugin.app.workspace, {
       openLinkText: next => async function(this: Workspace, link, source, newLeaf, state) {
@@ -67,6 +85,15 @@ export class Navigation {
     if (!targets.length) { new Notice('找不到 Quarto 标签 @' + id); return }
     if (targets.length > 1) this.pick(targets, newLeaf)
     else void this.go(targets[0], newLeaf)
+  }
+
+  openResource(resource: string, source: string, newLeaf: boolean) {
+    if (/^https?:\/\//i.test(resource)) { window.open(resource, '_blank', 'noopener'); return }
+    const { path, subpath } = parseLinktext(resource)
+    const resolved = resolvePath(source, path, this.projects.forFile(source).root)
+    const file = resolved && this.plugin.app.vault.getFileByPath(resolved)
+    if (!file) { new Notice('找不到 Quarto 引用的文件 ' + path); return }
+    void this.plugin.app.workspace.openLinkText(file.path + subpath, source, newLeaf)
   }
 
   private pick(targets: Destination[], newLeaf: boolean) {

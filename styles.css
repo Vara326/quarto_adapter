@@ -20,7 +20,8 @@
   display: block;
   width: 100%;
   max-width: 100%;
-  height: auto;
+  height: var(--qmd-image-height, auto);
+  object-fit: contain;
   margin-inline: auto;
 }
 
@@ -30,7 +31,9 @@
 
 .qmd-figure[data-qmd-align="left"] { margin-inline: 0 auto; }
 .qmd-figure[data-qmd-align="right"] { margin-inline: auto 0; }
-.qmd-figure figcaption, .qmd-editor-caption {
+.qmd-figure[data-qmd-align="left"] img { margin-inline: 0 auto; }
+.qmd-figure[data-qmd-align="right"] img { margin-inline: auto 0; }
+.qmd-figure figcaption, .qmd-editor-caption, .qmd-cell figcaption, .qmd-float-caption, .qmd-block-list-table caption {
   display: block;
   margin-block-start: .35em;
   color: var(--text-muted);
@@ -38,7 +41,34 @@
   text-align: center;
 }
 
-.qmd-figure figcaption p { margin: 0; }
+.qmd-figure figcaption p, .qmd-cell figcaption p { margin: 0; }
+.qmd-cell { margin: 1em 0; min-width: 0; }
+.qmd-filename, .qmd-cell summary { color: var(--text-muted); font-size: var(--font-small); }
+.qmd-diagram { max-width: 100%; }
+.qmd-diagram :is(img, svg) { max-width: 100%; }
+.qmd-cell[data-qmd-align="center"] > .qmd-diagram { margin-inline: auto; text-align: center; }
+.qmd-cell[data-qmd-align="right"] > .qmd-diagram { margin-inline: auto 0; text-align: right; }
+.qmd-layout-row { display: grid; gap: var(--size-4-2); }
+.qmd-layout-row > * { min-width: 0; max-width: 100%; }
+.qmd-table-widths { table-layout: fixed; width: 100%; }
+.qmd-striped tbody tr:nth-child(odd), .qmd-hover tbody tr:hover { background: var(--background-secondary); }
+.qmd-bordered :is(td, th) { border: 1px solid var(--table-border-color); }
+.qmd-borderless :is(td, th) { border: 0; }
+.qmd-sm :is(td, th) { padding: .15em .4em; }
+.qmd-responsive > .callout-content { overflow-x: auto; }
+.qmd-center { text-align: center; }
+.qmd-column-margin, .qmd-aside { font-size: var(--font-small); color: var(--text-muted); }
+.qmd-highlight { background: var(--text-highlight-bg); }
+.qmd-kbd { font-family: var(--font-monospace); padding: 0 .3em; border: 1px solid var(--background-modifier-border); border-radius: 3px; }
+.qmd-pagebreak { display: block; border-bottom: 1px dashed var(--background-modifier-border); color: var(--text-muted); font-size: var(--font-small); }
+.qmd-resource { cursor: pointer; }
+.qmd-raw-format { margin-inline-start: .25em; color: var(--text-muted); }
+.qmd-zoom { cursor: zoom-in; }
+.qmd-lightbox-image { display: block; max-width: 100%; max-height: 70vh; object-fit: contain; margin-inline: auto; }
+.qmd-lightbox-controls { display: flex; gap: var(--size-4-2); justify-content: center; }
+.qmd-code-wrap, .qmd-code-wrap > code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.qmd-line-number::before { content: attr(data-line); display: inline-block; min-width: 3ch; margin-inline-end: 1em; text-align: end; color: var(--text-faint); user-select: none; }
+@media print { .qmd-pagebreak { break-after: page; border: 0; font-size: 0; } }
 .qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
 .qmd-editor-figure .image-embed { width: var(--qmd-width, auto); max-width: 100%; }
 .qmd-editor-figure .image-embed img { max-width: 100%; }
@@ -62,14 +92,14 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .qmd-no-icon > .callout-title > .callout-icon { display: none; }
 .qmd-simple { background: transparent; border-inline-start: 3px solid rgb(var(--callout-color)); }
 .qmd-minimal { background: transparent; }
-.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset {
+:is(.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset, .qmd-block-list-table) {
   background: transparent;
   border: 0;
   padding: 0;
 }
 
-:is(.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset) > .callout-title { display: none; }
-.qmd-block-columns > .callout-content { display: flex; flex-wrap: wrap; gap: var(--size-4-3); align-items: flex-start; }
+:is(.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset, .qmd-block-list-table) > .callout-title { display: none; }
+.qmd-block-columns > .callout-content { display: flex; gap: var(--size-4-3); align-items: flex-start; }
 .qmd-block-column { flex: 1 1 0; min-width: 0; margin-block: 0; }
 .qmd-block-column[style*="width"] { flex: 0 1 auto; }
 .qmd-tabs { display: flex; gap: .35em; flex-wrap: wrap; border-bottom: 1px solid var(--background-modifier-border); }

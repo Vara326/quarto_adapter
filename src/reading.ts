@@ -1,9 +1,14 @@
 import { around } from 'monkey-around'
-import { loadPrism, MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, type Loc } from 'obsidian'
+import { MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, type Loc, type TAbstractFile } from 'obsidian'
+import { renderCell } from './cells'
+import { layoutBlock, tableWidths } from './layout'
+import { Lightboxes } from './lightbox'
+import type { ProjectFiles } from './projects'
+import { scalar } from './metadata'
 import { isQmd } from './indexing'
 import { Navigation } from './navigation'
-import { dimension, inlineClasses, project, textStyle, type Projection } from './projection'
-import { parseAttributes, type Attributes } from './inline'
+import { dimension, inlineClasses, project, projectInline, textStyle, type Projection } from './projection'
+import { parseAttributes, readingVisibility, type Attributes } from './inline'
 
 interface ParsedSections { sections: { pos: { start: Loc, end: Loc } }[] }
 interface SectionRenderer {
@@ -65,7 +70,12 @@ function applyAttributes(el: HTMLElement, a?: Attributes) {
   if (align && ['left', 'right', 'center'].includes(align)) el.dataset.qmdAlign = align
 }
 
-function tabset(callout: HTMLElement) {
+interface TabGroup {
+  active?: string
+  select: Set<(title: string) => void>
+}
+
+function tabset(callout: HTMLElement, group?: TabGroup) {
   const content = callout.querySelector<HTMLElement>(':scope > .callout-content')
   if (!content) return
   const children = Array.from(content.children)
@@ -81,17 +91,23 @@ function tabset(callout: HTMLElement) {
       buttons[i].tabIndex = i === index ? 0 : -1
     })
   }
+  const activate = (index: number) => {
+    select(index)
+    if (!group) return
+    group.active = buttons[index].textContent ?? ''
+    for (const change of group.select) change(group.active)
+  }
   for (const child of children) {
     if (child.tagName === first.tagName) {
       const index = panels.length
       const btn = tabs.createEl('button', { text: child.textContent ?? '', attr: { type: 'button', role: 'tab' } })
-      btn.onclick = () => select(index)
+      btn.onclick = () => activate(index)
       btn.onkeydown = event => {
         const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
         if (!step) return
         event.preventDefault()
         const next = (index + step + buttons.length) % buttons.length
-        select(next)
+        activate(next)
         buttons[next].focus()
       }
       buttons.push(btn)
@@ -103,14 +119,25 @@ function tabset(callout: HTMLElement) {
     } else if (panels.length) panels.at(-1)!.append(child)
   }
   select(0)
+  if (group) {
+    const sync = (title: string) => {
+      const index = buttons.findIndex(button => button.textContent === title)
+      if (index >= 0) select(index)
+    }
+    group.select.add(sync)
+    if (group.active !== undefined) sync(group.active)
+    return () => { group.select.delete(sync) }
+  }
 }
 
-export function adaptReading(plugin: Plugin, navigation: Navigation) {
+export function adaptReading(plugin: Plugin, navigation: Navigation, projects: ProjectFiles) {
   const models = new Map<string, Projection>()
+  const tabGroups = new Map<string, TabGroup>()
+  const lightboxes = new Lightboxes(plugin.app)
   const modelFor = (path: string, source: string) => {
     let model = models.get(path)
     if (model?.source !== source) {
-      model = project(source)
+      model = project(source, projects.forFile(path), path)
       models.delete(path)
       models.set(path, model)
       if (models.size > 6) models.delete(models.keys().next().value!)
@@ -120,6 +147,22 @@ export function adaptReading(plugin: Plugin, navigation: Navigation) {
   const patched = new Set<SectionRenderer>()
   let active = true
   const views = () => plugin.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).filter(v => v instanceof MarkdownView)
+  plugin.register(projects.onChange(() => {
+    models.clear()
+    for (const view of views()) if (isQmd(view.file?.path)) view.previewMode.rerender(true)
+  }))
+  const refreshDiagram = (file: TAbstractFile, oldPath?: string) => {
+    if (!Array.from(models.values()).some(model => model.diagramFiles.has(file.path) || oldPath && model.diagramFiles.has(oldPath))) return
+    for (const view of views()) {
+      const used = view.file && models.get(view.file.path)?.diagramFiles
+      if (used?.has(file.path) || (oldPath && used?.has(oldPath))) view.previewMode.rerender(true)
+    }
+  }
+  const vault = plugin.app.vault
+  plugin.registerEvent(vault.on('modify', refreshDiagram))
+  plugin.registerEvent(vault.on('create', refreshDiagram))
+  plugin.registerEvent(vault.on('delete', refreshDiagram))
+  plugin.registerEvent(vault.on('rename', refreshDiagram))
   const attach = () => {
     if (!active) return
     for (const view of views()) {
@@ -146,27 +189,8 @@ export function adaptReading(plugin: Plugin, navigation: Navigation) {
     for (const code of el.querySelectorAll<HTMLElement>('pre > code[class*="language-qmd-cell-"]')) {
       const info = /(?:^|\s)language-qmd-cell-(\d+)-([\w+#.-]+)/.exec(code.className)
       if (!info) continue
-      const language = info[2], cell = doc.cells.get(Number(info[1]))
-      code.dataset.language = language
-      if (cell?.options.label) code.dataset.qmdId = cell.options.label
-      const prism = await loadPrism()
-      const grammar = prism.languages[language]
-      const text = code.textContent ?? ''
-      if (Object.hasOwn(prism.languages, language) && typeof grammar === 'object' && grammar && text.length < 64000) {
-        const fragment = el.ownerDocument.createDocumentFragment()
-        let offset = 0
-        for (const token of prism.tokenize(text, grammar)) {
-          if (typeof token === 'string') fragment.append(token)
-          else {
-            const span = el.ownerDocument.createElement('span')
-            span.className = 'token ' + token.type
-            span.textContent = text.slice(offset, offset + token.length)
-            fragment.append(span)
-          }
-          offset += token.length
-        }
-        code.replaceChildren(fragment)
-      }
+      const cell = doc.cells.get(Number(info[1]))
+      if (cell) await renderCell(plugin.app, code, cell, model, ctx)
     }
     for (const link of el.querySelectorAll<HTMLAnchorElement>('a[data-qmd-ref]')) {
       const id = link.dataset.qmdRef!
@@ -178,6 +202,13 @@ export function adaptReading(plugin: Plugin, navigation: Navigation) {
         const latest = ctx.getSectionInfo(el)
         const targets = latest ? modelFor(ctx.sourcePath, latest.text).doc.targets.get(id) : undefined
         navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, targets?.length === 1 ? targets[0].line : undefined)
+      }
+    }
+    for (const link of el.querySelectorAll<HTMLAnchorElement>('a[data-qmd-resource]')) {
+      link.onclick = event => {
+        event.preventDefault()
+        event.stopPropagation()
+        navigation.openResource(link.dataset.qmdResource!, ctx.sourcePath, event.ctrlKey || event.metaKey)
       }
     }
     for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-attrs]')) {
@@ -195,24 +226,58 @@ export function adaptReading(plugin: Plugin, navigation: Navigation) {
       if (attrs && link) applyAttributes(link, attrs)
       marker.remove()
     }
+    for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-table-widths]')) {
+      const table = marker.closest('table')
+      if (table) tableWidths(table, marker.dataset.qmdTableWidths)
+      marker.remove()
+    }
     for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-block]')) {
       const block = doc.divs.get(Number(marker.dataset.qmdBlock))
       const callout = marker.closest<HTMLElement>('.callout')
       if (!block || !callout) continue
       callout.classList.add('qmd-block', 'qmd-block-' + block.kind)
+      if (block.kind.startsWith('content-') && readingVisibility(block.attributes, doc.defaults) === true) callout.classList.add('qmd-block-div')
       applyAttributes(callout, block.attributes)
-      if (block.attributes.values.icon === 'false') callout.classList.add('qmd-no-icon')
-      if (['simple', 'minimal'].includes(block.attributes.values.appearance)) callout.classList.add('qmd-' + block.attributes.values.appearance)
-      if (block.kind === 'panel-tabset') tabset(callout)
+      if (block.attributes.classes.includes('lightbox')) callout.dataset.qmdGallery = block.attributes.values.group || String(block.start)
+      if (block.kind.startsWith('callout-')) {
+        if ((block.attributes.values.icon ?? scalar(doc.defaults['callout-icon'])) === 'false') callout.classList.add('qmd-no-icon')
+        const appearance = block.attributes.values.appearance ?? scalar(doc.defaults['callout-appearance'])
+        if (appearance === 'simple' || appearance === 'minimal') callout.classList.add('qmd-' + appearance)
+      }
+      if (block.kind === 'panel-tabset') {
+        const name = block.attributes.values.group
+        if (name) {
+          const key = ctx.sourcePath + '\n' + name
+          const group = tabGroups.get(key) ?? { select: new Set() }
+          tabGroups.set(key, group)
+          const detach = tabset(callout, group)
+          const child = new MarkdownRenderChild(callout)
+          ctx.addChild(child)
+          child.register(() => { detach?.(); if (!group.select.size) tabGroups.delete(key) })
+        } else tabset(callout)
+      }
+      else {
+        const content = callout.querySelector<HTMLElement>(':scope > .callout-content')
+        if (content) layoutBlock(content, block, doc.defaults)
+      }
       marker.remove()
     }
     for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-figure]')) {
-      const image = doc.images.get(Number(marker.dataset.qmdFigure))
-      const embed = marker.previousElementSibling
-      if (!image || !embed || !embed.matches('img, .internal-embed, a.image-embed')) continue
+      const line = Number(marker.dataset.qmdFigure)
+      const image = doc.images.get(line)
+      const embed = marker.previousElementSibling as HTMLElement | null
+      if (!image || !embed || !embed.matches('img, .internal-embed, a.image-embed, a:has(img, .image-embed)')) continue
       const figure = el.ownerDocument.createElement('figure')
       figure.className = 'qmd-figure'
       applyAttributes(figure, image.attributes)
+      const height = dimension(image.attributes?.values.height)
+      if (height) {
+        figure.style.removeProperty('height')
+        figure.style.setProperty('--qmd-image-height', height)
+      }
+      if (!figure.dataset.qmdAlign && ['left', 'right', 'center'].includes(String(doc.defaults['fig-align']))) {
+        figure.dataset.qmdAlign = String(doc.defaults['fig-align'])
+      }
       embed.replaceWith(figure)
       figure.append(embed)
       const alt = image.attributes?.values['fig-alt']
@@ -224,7 +289,13 @@ export function adaptReading(plugin: Plugin, navigation: Navigation) {
         const caption = figure.createEl('figcaption')
         const child = new MarkdownRenderChild(caption)
         ctx.addChild(child)
-        await MarkdownRenderer.render(plugin.app, image.caption, caption, ctx.sourcePath, child)
+        if ((image.attributes?.values['fig-cap-location'] ?? doc.defaults['fig-cap-location']) === 'top') figure.prepend(caption)
+        await MarkdownRenderer.render(plugin.app, projectInline(image.caption, doc), caption, ctx.sourcePath, child)
+      }
+      const gallery = figure.closest<HTMLElement>('[data-qmd-gallery]')?.dataset.qmdGallery
+      if (gallery || image.attributes?.classes.includes('lightbox') || doc.defaults.lightbox === true) {
+        const description = image.attributes?.values.description || figure.querySelector('figcaption')?.textContent?.trim() || alt || ''
+        lightboxes.attach(ctx, { line, figure, description }, embed, image.attributes?.values.group || gallery)
       }
       marker.remove()
     }

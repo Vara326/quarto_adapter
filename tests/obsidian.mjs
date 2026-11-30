@@ -11,6 +11,7 @@ const cli = (...args) => execFileSync(process.platform === 'win32' ? 'Obsidian.c
 assert.equal(resolve(cli('vault', 'info=path')), vault)
 cli('dev:debug', 'on')
 cli('dev:errors', 'clear')
+cli('dev:cdp', 'method=Page.bringToFront')
 const evaluate = (fn, ...args) => {
   const result = cli('eval', 'code=(async()=>JSON.stringify(await (' + fn.toString() + ')(...' + JSON.stringify(args) + ')))()')
   if (!result.startsWith('=> ')) throw new Error(result)
@@ -38,6 +39,7 @@ const readerReady = async path => until('阅读视图未绘制完成', path => {
   return r.lastText === r.text && r.sections.length > 2 && r.sections.every(section => section.rendered)
 }, path)
 const study = scope + '/Study.qmd', target = scope + '/Target.md', other = scope + '/Other.qmd'
+const diagram = readFileSync(new URL('./fixtures/diagram.svg', import.meta.url), 'utf8')
 const original = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8').replace(/\r\n/g, '\n') +
   '\n[其他章节](Other.qmd#sec-other)，见 @sec-other。\n\n' +
   '::: {.panel-tabset}\n## 摘要\nA pane\n## 数据\nB pane\n:::\n\n' +
@@ -47,16 +49,16 @@ const original = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 
 const textToken = 'unique' + scope.slice(3)
 const otherId = 'sec-other-' + scope
 const content = original.replace('QuartoNeedle', textToken).replace('[[Target]]', '[[./Target]]').replaceAll('sec-other', otherId)
-assert.equal(evaluate(async (scope, content, otherId) => {
+assert.equal(evaluate(async (scope, content, otherId, diagram) => {
   await app.vault.createFolder(scope)
   await app.vault.create(scope + '/Target.md', '[[./Study]]\n\n[普通笔记]{.underline}\n\n![[./Other.qmd]]')
   await app.vault.create(scope + '/Other.qmd', '# 开始\n\n正文\n\n## 另一节 {#' + otherId + '}\n\n另一段')
   await app.vault.create(scope + '/Analysis.Rmd', '# 分析')
   await app.vault.create(scope + '/Legacy.rmarkdown', '# 旧稿')
-  await app.vault.create(scope + '/diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="teal"/></svg>')
+  await app.vault.create(scope + '/diagram.svg', diagram)
   await app.vault.create(scope + '/Study.qmd', content)
   return true
-}, scope, content, otherId), true)
+}, scope, content, otherId, diagram), true)
 evaluate(async study => {
   const leaf = app.workspace.getLeavesOfType('file-explorer')[0]
   await app.workspace.revealLeaf(leaf)
@@ -217,6 +219,119 @@ evaluate(async (scope, target) => {
   return true
 }, scope, target)
 await until('重命名后原生链接没有同步', async study => /\[\[[^\]]*Renamed/.test(await app.vault.read(app.vault.getFileByPath(study))), study)
+const book = scope + '/book', authoring = book + '/part/Authoring.qmd'
+const authoringSource = readFileSync(new URL('./fixtures/Authoring.qmd', import.meta.url), 'utf8').replace(/\r\n/g, '\n') +
+  '\n{{< var lab.name >}} {{< meta department >}} {{< include "../../Other.qmd" >}}\n\n' +
+  '::: {.panel-tabset group="engine"}\n## R\nOne\n## Julia\nTwo\n:::\n\n' +
+  '::: {.panel-tabset group="engine"}\n## Julia\nThree\n## R\nFour\n:::\n\n' +
+  '```{dot}\n//| file: ../flow.dot\n//| fig-alt: 外部节点图\n```\n\n' +
+  '```{#lst-script .python filename="fit.py" code-fold="true" code-summary="展开代码" code-line-numbers="true" lst-cap="拟合示例"}\nx = 1\n```\n\n' +
+  '{{< include ../piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n'
+evaluate(async (book, authoring, source, diagram) => {
+  await app.vault.createFolder(book + '/part')
+  await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
+  await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
+  await app.vault.create(book + '/part/_metadata.yml', 'department: 统计')
+  await app.vault.create(book + '/refs.bib', '@article{sample:2026,\n title={Sample}\n}')
+  await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
+  await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
+  await app.vault.create(book + '/part/diagram.svg', diagram)
+  await app.vault.create(authoring, source)
+  return true
+}, book, authoring, authoringSource, diagram)
+setMode(authoring, 'preview')
+await readerReady(authoring)
+await until('阅读视图未显示 Quarto 图形、项目变量或列表表格', () => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  return sections.some(s => s.el.querySelector('[data-qmd-id="fig-flow"] .mermaid svg')) &&
+    sections.some(s => s.el.querySelector('[data-qmd-id="tbl-results"] table')) &&
+    sections.some(s => s.el.textContent.includes('实验室 统计')) &&
+    sections.some(s => s.el.querySelector('.markdown-embed strong')?.textContent === '方法说明')
+})
+assert.deepEqual(evaluate(() => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  const all = selector => sections.flatMap(s => Array.from(s.el.querySelectorAll(selector)))
+  const table = all('[data-qmd-id="tbl-results"] table')[0]
+  const tabs = all('.qmd-tabs')
+  tabs[0].querySelectorAll('button')[1].click()
+  return {
+    ref: all('[data-qmd-ref="fig-flow"]')[0].textContent,
+    diagrams: all('.qmd-diagram img').map(i => i.src.startsWith('data:image/svg+xml') && i.complete),
+    titles: all('.qmd-cell figcaption').map(c => c.textContent.trim()),
+    table: [table.caption.textContent, table.tHead.rows[0].cells[0].querySelector('strong')?.textContent,
+      table.tBodies[0].rows[1].cells[0].colSpan, table.rows[1].cells[1].style.textAlign, table.querySelector('col').style.width],
+    rows: all('.qmd-layout-row').map(r => [r.children.length, r.style.gridTemplateColumns.match(/[\d.]+fr/g), r.lastElementChild.style.gridColumn]),
+    caption: all('.qmd-float-caption')[0].textContent,
+    localImage: all('[data-qmd-id="fig-first"] img')[0].src.includes('/book/part/diagram.svg'),
+    keyboard: all('kbd.qmd-kbd')[0].textContent,
+    condition: sections.some(s => s.el.textContent.includes('打印版说明')),
+    tabs: tabs.map(t => t.querySelector('[aria-selected="true"]').textContent),
+    listing: [all('.qmd-filename')[0].textContent, all('.qmd-cell details')[0].open, all('.qmd-cell summary')[0].textContent],
+    lineNumber: all('[data-qmd-id="lst-script"] .qmd-line-number')[0].dataset.line,
+    widths: all('colgroup').at(-1).firstElementChild.style.width,
+    icon: all('.qmd-block-callout-tip')[0].classList.contains('qmd-no-icon')
+  }
+}), {
+  ref: '@Fig-flow', diagrams: [true, true], titles: ['数据处理流程', '节点关系', '拟合示例'],
+  table: ['样本数量', '组别', 2, 'right', '60%'],
+  rows: [[2, ['2fr', '1fr', '1fr'], '3'], [1, ['1fr'], '1']],
+  caption: '分组对照。', localImage: true, keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
+  listing: ['fit.py', false, '展开代码'], lineNumber: '1', widths: '35%', icon: true
+})
+assert.deepEqual(evaluate(() => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-id="fig-first"] .qmd-zoom')))[0].click()
+  const image = document.querySelector('.modal .qmd-lightbox-image')
+  const first = image.alt
+  const modal = image.closest('.modal')
+  modal.querySelector('.qmd-lightbox-controls button:last-child').click()
+  const second = image.alt
+  return [first, second]
+}), ['第一组', '第二组'])
+cli('dev:cdp', 'method=Input.dispatchKeyEvent', 'params=' + JSON.stringify({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }))
+cli('dev:cdp', 'method=Input.dispatchKeyEvent', 'params=' + JSON.stringify({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }))
+evaluate(async (path, source) => {
+  await app.vault.modify(app.vault.getFileByPath(path), source.replace('callout-icon: false', 'callout-icon: true').replace('filename="fit.py"', 'filename="model.py"'))
+  return true
+}, authoring, authoringSource)
+await until('已打开的页面未更新 YAML 设置和清单属性', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  r.onRender()
+  return r.sections.some(s => s.el.querySelector('.qmd-filename')?.textContent === 'model.py') &&
+    r.sections.some(s => s.el.querySelector('.qmd-block-callout-tip:not(.qmd-no-icon)'))
+})
+evaluate(async (path, source) => { await app.vault.modify(app.vault.getFileByPath(path), source); return true }, authoring, authoringSource)
+evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/flow.dot'), 'digraph { Modified -> Output }'); return true }, book)
+await until('外部 DOT 文件修改后图形未刷新', () => app.workspace.activeLeaf.view.previewMode.renderer.sections.some(
+  s => Array.from(s.el.querySelectorAll('.qmd-diagram img')).some(img => decodeURIComponent(img.src).includes('Modified'))))
+evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/_variables.yml'), 'lab:\n  name: 数据实验室'); return true }, book)
+await until('变量文件修改后正文未刷新', () =>
+  app.workspace.activeLeaf.view.previewMode.renderer.sections.some(s => s.el.textContent.includes('数据实验室 统计')))
+evaluate(() => {
+  app.workspace.activeLeaf.view.previewMode.renderer.sections.flatMap(s => Array.from(s.el.querySelectorAll('a.qmd-resource')))[0].click()
+  return true
+})
+await until('include 没有打开相对路径指向的文件', path => app.workspace.getActiveFile()?.path === path, other)
+setMode(authoring, 'source')
+evaluate(() => {
+  const view = app.workspace.activeLeaf.view
+  const line = view.editor.lastLine()
+  view.editor.focus()
+  view.editor.setCursor({ line, ch: 0 })
+  return true
+})
+cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '[-@sample:' }))
+await until('引文补全没有显示项目书目中的键', () =>
+  Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.textContent.includes('@sample:2026') && el.textContent.includes('/book/refs.bib')))
+assert.equal(evaluate(async original => {
+  const view = app.workspace.activeLeaf.view
+  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
+  option.click()
+  const inserted = view.editor.getLine(view.editor.lastLine())
+  view.editor.setValue(original)
+  await view.save()
+  return inserted === '[-@sample:2026' && await app.vault.read(view.file) === original
+}, authoringSource), true)
 const large = scope + '/Large.qmd'
 const perf = evaluate(async large => {
   const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。\n').join('\n')
@@ -257,7 +372,7 @@ cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
 assert.equal(cli('dev:errors'), 'No errors captured.')
-console.log('已验证文件标签、原生编辑、源码往返、阅读模式、跳转、搜索、反向链接、大纲、重命名和热重载。', perf)
+console.log('已验证图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
 await evaluate(async scope => {
   const folder = app.vault.getFolderByPath(scope)
   if (folder?.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')

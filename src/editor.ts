@@ -3,25 +3,28 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, typ
 import { editorInfoField, editorLivePreviewField, loadPrism } from 'obsidian'
 import { isQmd } from './indexing'
 import { Navigation } from './navigation'
+import type { ProjectFiles } from './projects'
 import { dimension, inlineClasses, textStyle } from './projection'
-import { inlineParts } from './inline'
+import { conditionLabel, inlineParts } from './inline'
 import { blockTitle, parseDocument, type CodeCell, type DivBlock, type QuartoDocument } from './syntax'
+import { shortcodeView } from './shortcodes'
 
 const refresh = StateEffect.define<void>()
 type PrismToken = string | { type: string, length: number }
 interface Prism { languages: Record<string, object>; tokenize(text: string, grammar: object): PrismToken[] }
 
 class Label extends WidgetType {
-  constructor(readonly text: string, readonly className: string, readonly follow?: (id: string, event: MouseEvent) => void) { super() }
-  eq(other: Label) { return this.text === other.text && this.className === other.className && this.follow === other.follow }
+  constructor(readonly text: string, readonly className: string, readonly follow?: (id: string, event: MouseEvent) => void,
+    readonly target?: string) { super() }
+  eq(other: Label) { return this.text === other.text && this.className === other.className && this.follow === other.follow && this.target === other.target }
   toDOM(view: EditorView) {
     const follow = this.follow
     const label = view.dom.ownerDocument.createElement(follow ? 'a' : 'span')
     label.className = this.className
     label.textContent = this.text
     if (follow) {
-      const id = this.text.slice(1)
-      label.setAttribute('href', '#' + id)
+      const id = this.target!
+      label.setAttribute('href', this.className === 'qmd-resource' ? id : '#' + id)
       label.onclick = event => { event.preventDefault(); event.stopPropagation(); follow(id, event) }
     }
     return label
@@ -53,7 +56,7 @@ function insideBlock(doc: QuartoDocument, line: number) {
   return block
 }
 
-export function quartoEditor(navigation: Navigation) {
+export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
   let prism: Prism | undefined
   let loading: Promise<void> | undefined
   return ViewPlugin.fromClass(class {
@@ -74,8 +77,13 @@ export function quartoEditor(navigation: Navigation) {
       const local = this.doc?.targets.get(id)
       navigation.follow(id, this.path, event.metaKey || event.ctrlKey, local?.length === 1 ? local[0].line : undefined)
     }
+    private openResource = (path: string, event: MouseEvent) => navigation.openResource(path, this.path, event.metaKey || event.ctrlKey)
 
-    constructor(private view: EditorView) { this.rebuild() }
+    private unsubscribe: () => void
+    constructor(private view: EditorView) {
+      this.rebuild()
+      this.unsubscribe = projects.onChange(() => { if (isQmd(this.path)) this.signal() })
+    }
 
     update(update: ViewUpdate) {
       const path = update.state.field(editorInfoField, false)?.file?.path ?? ''
@@ -93,7 +101,7 @@ export function quartoEditor(navigation: Navigation) {
         update.startState.field(editorLivePreviewField, false) !== update.state.field(editorLivePreviewField, false))) this.decorate()
     }
 
-    destroy() { this.alive = false; window.clearTimeout(this.timer) }
+    destroy() { this.alive = false; this.unsubscribe(); window.clearTimeout(this.timer) }
     private signal() { if (this.alive) this.view.dispatch({ effects: refresh.of() }) }
 
     private rebuild() {
@@ -107,7 +115,9 @@ export function quartoEditor(navigation: Navigation) {
         this.decorations = Decoration.none
         return
       }
-      this.doc = parseDocument(state.doc.toString())
+      this.doc = parseDocument(state.doc.toString(), projects.forFile(this.path), this.path)
+      const editor = state.field(editorInfoField, false)?.editor
+      if (editor) navigation.editorDocuments.set(editor, { path: this.path, doc: this.doc })
       this.cells = Array.from(this.doc.cells.values())
       if (this.cells.length && !prism && !loading) {
         loading = loadPrism().then(value => { prism = value }).catch(() => {})
@@ -198,19 +208,26 @@ export function quartoEditor(navigation: Navigation) {
             }).range(line.to))
           }
           if (editing) continue
-          const inline = inlineParts(line.text, doc.targets)
+          const inline = inlineParts(line.text, doc.targets, doc.crossrefKinds)
           if (attrs && !inline.some(p => p.attributes && p.to === line.text.trimEnd().length)) replace(attrs.from, line.length)
           for (const part of inline) {
             if (part.kind === 'reference') {
-              replace(part.from, part.to, new Label('@' + part.text, 'qmd-reference', this.followReference))
-            } else if (part.kind === 'link') {
+              replace(part.from, part.to, new Label('@' + part.text, 'qmd-reference', this.followReference, part.target))
+            } else if (part.kind === 'link' || part.kind === 'code' || part.kind === 'raw') {
               replace(part.from + part.text.length, part.to)
+              if (part.kind === 'code' && part.attributes) ranges.push(Decoration.mark({
+                class: inlineClasses(part.attributes), attributes: { style: textStyle(part.attributes) }
+              }).range(line.from + part.from, line.from + part.from + part.text.length))
+            } else if (part.kind === 'shortcode') {
+              const value = shortcodeView(part.text, doc)
+              if (value.kind === 'resource') replace(part.from, part.to, new Label(value.text, 'qmd-resource', this.openResource, value.path))
+              else if (value.kind !== 'literal' || value.text !== part.text) replace(part.from, part.to, new Label(value.text, 'qmd-' + value.kind))
             } else {
               const inner = part.from + 1, end = inner + part.text.length
               replace(part.from, inner)
               replace(end, part.to)
               if (end > inner) ranges.push(Decoration.mark({ class: part.attributes ? inlineClasses(part.attributes) : 'qmd-' + part.kind,
-                attributes: part.attributes ? { style: textStyle(part.attributes) } : undefined }).range(line.from + inner, line.from + end))
+                attributes: part.attributes ? { style: textStyle(part.attributes), title: part.attributes.values.title ?? conditionLabel(part.attributes) } : undefined }).range(line.from + inner, line.from + end))
             }
           }
         }

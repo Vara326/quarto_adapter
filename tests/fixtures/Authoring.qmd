@@ -1,0 +1,58 @@
+---
+title: Quarto 写作示例
+params:
+  group: 试验组
+callout-icon: false
+---
+
+## 流程 {#sec-flow}
+
+见 @Fig-flow 和 [-@fig-network]。
+
+```{mermaid}
+%%| label: fig-flow
+%%| fig-cap: >-
+%%|   数据处理流程
+flowchart LR
+  A[采集] --> B[分析]
+```
+
+```{dot}
+//| label: fig-network
+//| fig-cap: 节点关系
+digraph { A -> B }
+```
+
+::: {#tbl-results .list-table aligns="l,r" tbl-colwidths="[60,40]"}
+
+样本数量
+
+- - **组别**
+  - 数量
+- - 甲组
+  - 12
+- - []{colspan=2} 合计 12
+
+:::
+
+:::: {#fig-pair .lightbox group="trial" layout="[[2,-1,1],[1]]" layout-valign="center"}
+
+![第一组](diagram.svg){#fig-first}
+
+![第二组](diagram.svg){#fig-second}
+
+![合计](diagram.svg){#fig-total}
+
+分组对照。
+
+::::
+
+::: {.content-visible when-format="pdf"}
+打印版说明。
+:::
+
+::: {.callout-tip}
+按 {{< kbd Ctrl+S >}} 保存。分组为 {{< meta params.group >}}。
+:::
+
+{{< pagebreak >}}

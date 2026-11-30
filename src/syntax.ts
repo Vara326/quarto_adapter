@@ -1,4 +1,6 @@
-import { identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
+import { conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
+import { bibliographyPaths, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
+import { shortcodeEnd } from './shortcodes.ts'
 
 export interface Target {
   id: string
@@ -13,6 +15,7 @@ export interface DivBlock {
   attributes: Attributes
   title: string
   titleLine: number
+  caption?: string
   kind: string
   children: DivBlock[]
 }
@@ -20,11 +23,19 @@ export interface DivBlock {
 export interface CodeCell {
   start: number
   end: number
+  bodyStart: number
   language: string
+  diagram?: 'mermaid' | 'dot'
   options: Record<string, string>
 }
 
 export interface QuartoDocument {
+  metadata: Metadata
+  defaults: Metadata
+  variables: Metadata
+  projectRoot?: string
+  bibliographies: string[]
+  crossrefKinds: Set<string>
   targets: Map<string, Target[]>
   divs: Map<number, DivBlock>
   roots: DivBlock[]
@@ -34,11 +45,14 @@ export interface QuartoDocument {
   headings: Map<number, { text: string, level: number }>
   images: Map<number, { caption: string, attributes?: Attributes }>
   tableCaptions: Map<number, string>
+  tableHeaders: Map<number, number | null>
+  multilineShortcodes: Map<number, { source: string, end: number }>
 }
 
-const option = /^\s*(?:#|\/\/|--|%|;)\|\s*([\w-]+):\s*(.*?)\s*$/
+const option = /^\s*(?:#|\/\/|--|%%?|;)\| ?(.*)$/
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const trailing = /\s*(\{(?:[^{}"'\n]|"[^"\n]*"|'[^'\n]*')+\})\s*#*\s*$/u
+const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 const theoremKinds: Record<string, string> = {
   thm: '定理', lem: '引理', cor: '推论', prp: '命题', cnj: '猜想',
   def: '定义', exm: '例', exr: '练习', sol: '解答', rem: '说明'
@@ -56,21 +70,41 @@ function blockKind(attrs: Attributes): string {
   if (callout) return callout
   const prefix = attrs.id.split('-')[0]
   if (Object.hasOwn(theoremKinds, prefix)) return 'theorem'
-  return attrs.classes.find(c => ['panel-tabset', 'columns', 'column', 'proof', 'solution', 'remark'].includes(c)) ?? 'div'
+  return attrs.classes.find(c => ['panel-tabset', 'columns', 'column', 'proof', 'solution', 'remark', 'list-table',
+    'content-visible', 'content-hidden', 'notes'].includes(c)) ?? 'div'
 }
 
 export function blockTitle(block: DivBlock): string {
   if (block.title) return block.title
+  const condition = conditionLabel(block.attributes)
+  if (condition) return condition
   const titles: Record<string, string> = {
     'callout-note': '注', 'callout-tip': '提示', 'callout-important': '重要',
-    'callout-warning': '警告', 'callout-caution': '注意', proof: '证明', solution: '解答', remark: '说明'
+    'callout-warning': '警告', 'callout-caution': '注意', proof: '证明', solution: '解答', remark: '说明', notes: '演讲者备注'
   }
   const prefix = block.attributes.id.split('-')[0]
   return titles[block.kind] ?? (Object.hasOwn(theoremKinds, prefix) ? theoremKinds[prefix] : '')
 }
 
-function plainValue(value: string) {
-  return value.replace(/^(["'])(.*)\1$/, '$2')
+function floatCaption(block: DivBlock, lines: string[], doc: QuartoDocument) {
+  const list = block.kind === 'list-table'
+  const prefix = block.attributes.id.split('-')[0]
+  if (!list && !['fig', 'tbl', 'lst'].includes(prefix) && !doc.crossrefKinds.has(prefix)) return
+  let start = block.start + 1, end = block.end - 1
+  while (start <= end && !lines[start].trim()) start++
+  while (start <= end && !lines[end].trim()) end--
+  if (start >= end) return
+  if (list) {
+    let last = start
+    while (last < end && lines[last + 1].trim() && !/^\s*[-*+]\s/.test(lines[last + 1])) last++
+    end = last
+  } else {
+    let first = end
+    while (first > start && lines[first - 1].trim() && !/^\s*:{3,}/.test(lines[first - 1])) first--
+    start = first
+  }
+  if (doc.literals.has(start) || doc.images.has(start) || doc.headings.has(start) || /^\s*(?:[|<>:]|[-*+]\s|!\[)/.test(lines[start])) return
+  return lines.slice(start, end + 1).map(line => line.trim()).join(' ')
 }
 
 function autoIdentifier(heading: string) {
@@ -79,11 +113,30 @@ function autoIdentifier(heading: string) {
     .replace(/^[^\p{L}]+/u, '') || 'section'
 }
 
-export function parseDocument(source: string): QuartoDocument {
+function imageCaption(line: string) {
+  let body = line.trim()
+  if (body.startsWith('[![')) {
+    const link = /^\[(.+)\]\((?:\\.|[^()\\]|\([^()]*\))*\)$/.exec(body)
+    if (!link) return
+    body = link[1]
+  }
+  return /^!\[((?:\\.|[^\]\\])*)\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\])$/.exec(body)?.[1]
+}
+
+export function parseDocument(source: string, project?: ProjectContext, path = ''): QuartoDocument {
   const lines = source.split(/\r\n?|\n/)
+  const front = lines[0]?.replace(/^\uFEFF/, '').trimEnd() === '---' ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line)) : -1
+  const local = front >= 0 ? readYaml(lines.slice(1, front).join('\n')) : {}
+  const metadata = project ? mergeMetadata(project.metadata, local) : local
+  const html = mergeMetadata(mapping(mapping(project?.metadata.format).html), mapping(mapping(local.format).html))
+  const defaults = { ...metadata, ...html }
+  const custom = mapping(metadata.crossref).custom
   const doc: QuartoDocument = {
+    metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
+    bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
+    crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
     targets: new Map(), divs: new Map(), roots: [], cells: new Map(), literals: new Set(),
-    attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map()
+    attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map(), tableHeaders: new Map(), multilineShortcodes: new Map()
   }
   const pending: DivBlock[] = []
   const nextSuffix = new Map<string, number>()
@@ -94,29 +147,38 @@ export function parseDocument(source: string): QuartoDocument {
     if (existing) existing.push(target)
     else doc.targets.set(id, [target])
   }
-  let code: { marker: string, cell: CodeCell, optionsOpen: boolean } | undefined
+  let code: { marker: string, cell: CodeCell, optionsOpen: boolean, optionLines: string[] } | undefined
+  const finishOptions = () => {
+    if (!code?.optionsOpen) return
+    code.optionsOpen = false
+    if (!code.optionLines.length) return
+    for (const [key, value] of Object.entries(readYaml(code.optionLines.join('\n')))) {
+      const text = scalar(value)
+      if (text !== undefined) code.cell.options[key] = text
+    }
+  }
   let math = -1
   let firstContent = -1
   let rawEnd: RegExp | undefined
-  let yaml = lines[0]?.replace(/^\uFEFF/, '').trimEnd() === '---' && lines.some((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line))
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i]
-    if (yaml) {
+    if (i <= front) {
       doc.literals.add(i)
-      if (i > 0 && /^(---|\.\.\.)\s*$/.test(text)) yaml = false
       continue
     }
     if (code) {
       doc.literals.add(i)
       const closing = text.trimEnd().replace(/^ {0,3}/, '')
       if (closing.startsWith(code.marker) && /^(?:`+|~+)$/.test(closing)) {
+        finishOptions()
         code.cell.end = i
         code = undefined
       } else if (code.optionsOpen) {
         const m = option.exec(text)
         if (m) {
-          code.cell.options[m[1]] = plainValue(m[2])
-        } else if (text.trim() && !/^\s*(?:#|\/\/|--|%|;)\|/.test(text)) code.optionsOpen = false
+          code.optionLines.push(m[1])
+          code.cell.bodyStart = i + 1
+        } else if (text.trim()) finishOptions()
       }
       continue
     }
@@ -148,8 +210,11 @@ export function parseDocument(source: string): QuartoDocument {
       const info = opener[2].trim()
       const attrs = info.startsWith('{') ? parseAttributes(info) : null
       const spec = /^\{\s*\.?([a-zA-Z][\w+#.-]*)(?:[,\s]+([^}]*))?\}$/.exec(info)
-      const language = (attrs?.classes[0] ?? spec?.[1] ?? '').toLowerCase()
-      const cell: CodeCell = { start: i, end: lines.length, language, options: Object.create(null) }
+      const engine = /^\{\s*([a-zA-Z][\w+#.-]*)(?:[,\s]|\})/.exec(info)?.[1].toLowerCase()
+      const raw = /^\{=([\w-]+)\}$/.exec(info)
+      const language = (attrs?.classes[0] ?? spec?.[1] ?? raw?.[1] ?? '').toLowerCase()
+      const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1, language, options: Object.create(null) }
+      if (engine === 'mermaid' || engine === 'dot') cell.diagram = engine
       if (attrs?.id) cell.options.label = attrs.id
       if (attrs) Object.assign(cell.options, attrs.values)
       if (spec && !attrs) {
@@ -157,7 +222,7 @@ export function parseDocument(source: string): QuartoDocument {
         if (label) cell.options.label = label[1].replace(/^#/, '')
       }
       if (language || attrs?.id) doc.cells.set(i, cell)
-      code = { marker: opener[1], cell, optionsOpen: !!language }
+      code = { marker: opener[1], cell, optionsOpen: !!engine, optionLines: [] }
       continue
     }
     if (/^ {0,3}\$\$\s*$/.test(text)) {
@@ -166,17 +231,30 @@ export function parseDocument(source: string): QuartoDocument {
       continue
     }
     if (/^(?: {4}|\t)/.test(text)) { doc.literals.add(i); continue }
+    if (/^ {0,3}\{\{\{?</.test(text) && shortcodeEnd(text, text.indexOf('{')) < 0) {
+      let end = i + 1
+      while (end < lines.length && !/^\s*(?:\{\{<|:{3,}|`{3,}|~{3,}|#{1,6}\s)/.test(lines[end]) && !/>\s*\}\}/.test(lines[end])) end++
+      if (end < lines.length && />\s*\}\}\}?\s*$/.test(lines[end])) {
+        const source = lines.slice(i, end + 1).join('\n').trim()
+        if (shortcodeEnd(source, 0) === source.length) {
+          doc.multilineShortcodes.set(i, { source, end })
+          while (i < end) doc.literals.add(++i)
+          continue
+        }
+      }
+    }
     const div = /^ {0,3}(:{3,})\s*(.*?)\s*$/.exec(text)
     if (div) {
       if (!div[2]) {
         const block = pending.pop()
         if (block) {
           block.end = i
+          block.caption = floatCaption(block, lines, doc)
           doc.divs.set(block.start, block)
           const parent = pending.at(-1)
           if (parent) parent.children.push(block)
           else doc.roots.push(block)
-          bookmark(block.attributes.id, block.start, blockTitle(block))
+          bookmark(block.attributes.id, block.start, block.caption ?? blockTitle(block))
         }
         continue
       }
@@ -189,7 +267,11 @@ export function parseDocument(source: string): QuartoDocument {
       }
       continue
     }
-    const attrs = endAttributes(text)
+    const parts = /[\])`]\{/.test(text) ? inlineParts(text, doc.targets, doc.crossrefKinds) : []
+    const last = parts.at(-1)
+    const trailingInline = last?.attributes && last.to === text.trimEnd().length
+    let attrs = endAttributes(text)
+    if (trailingInline && last.from > 0 && /^ {0,3}#{1,6}\s/.test(text)) attrs = undefined
     const body = attrs ? text.slice(0, attrs.from) : text
     if (attrs && /^ {0,3}\$\$.+\$\$\s*$/.test(body)) {
       doc.literals.add(i)
@@ -198,15 +280,24 @@ export function parseDocument(source: string): QuartoDocument {
       continue
     }
     const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(body)
-    const image = /^ {0,3}!\[((?:\\.|[^\]\\])*)\](?:\(.+\)|\[[^\]]*\])\s*$/.exec(body)
+    const captionText = imageCaption(body)
     const caption = /^(?:Table:|:)\s+(.+)$/i.exec(body)
+    if (i > 0 && text.includes('|') && tableRule.test(text) && lines[i - 1].includes('|') && !doc.tableHeaders.has(i - 1)) {
+      doc.tableHeaders.set(i - 1, null)
+    }
     if (caption) {
       let before = i - 1, after = i + 1
       while (before >= 0 && !lines[before].trim()) before--
       while (after < lines.length && !lines[after].trim()) after++
-      if (lines[before]?.includes('|') || lines[after]?.includes('|') || attrs?.data.id.startsWith('tbl-')) doc.tableCaptions.set(i, caption[1])
+      let header = before
+      while (header >= 0 && lines[header].includes('|') && !doc.tableHeaders.has(header)) header--
+      if (!doc.tableHeaders.has(header) && lines[after]?.includes('|') && tableRule.test(lines[after + 1] ?? '')) header = after
+      if (doc.tableHeaders.has(header) || header === after) {
+        doc.tableHeaders.set(header, i)
+        doc.tableCaptions.set(i, caption[1])
+      } else if (attrs?.data.id.startsWith('tbl-')) doc.tableCaptions.set(i, caption[1])
     }
-    if (image) doc.images.set(i, { caption: image[1], attributes: attrs?.data })
+    if (captionText !== undefined) doc.images.set(i, { caption: captionText, attributes: attrs?.data })
     if (heading) {
       const label = heading[2]
       doc.headings.set(i, { text: label, level: heading[1].length })
@@ -225,16 +316,18 @@ export function parseDocument(source: string): QuartoDocument {
         bookmark(suffix ? base + '-' + suffix : base, i, label, false)
       }
     }
-    if (attrs) {
-      doc.attributes.set(i, attrs)
-      bookmark(attrs.data.id, i, heading?.[2] ?? image?.[1] ?? body.trim().slice(0, 100))
+    const blockAttrs = heading || captionText !== undefined || doc.tableCaptions.has(i) ? attrs : undefined
+    if (blockAttrs) {
+      doc.attributes.set(i, blockAttrs)
+      bookmark(blockAttrs.data.id, i, heading?.[2] ?? captionText ?? doc.tableCaptions.get(i) ?? body.trim().slice(0, 100))
     }
-    if (text.includes(']{') || text.includes('){')) for (const part of inlineParts(text, doc.targets)) {
-      if (part.attributes?.id && !(part.to === text.trimEnd().length && attrs?.data.id === part.attributes.id)) {
+    for (const part of parts) {
+      if (part.attributes?.id && !(blockAttrs && part.to === text.trimEnd().length && blockAttrs.data.id === part.attributes.id)) {
         bookmark(part.attributes.id, i, part.text)
       }
     }
   }
+  finishOptions()
   for (const cell of doc.cells.values()) {
     bookmark(cell.options.label, cell.start, cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? cell.language)
   }

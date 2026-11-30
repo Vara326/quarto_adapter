@@ -1,7 +1,34 @@
+import { metadataValue, type Metadata } from './metadata.ts'
+import { shortcodeEnd } from './shortcodes.ts'
+
 export interface Attributes {
   id: string
   classes: string[]
   values: Record<string, string>
+}
+
+export function conditionLabel(attrs: Attributes) {
+  const behavior = attrs.classes.find(c => c === 'content-visible' || c === 'content-hidden')
+  if (!behavior) return ''
+  const terms = Object.entries(attrs.values).filter(([key]) => /^(when|unless)-(format|meta|profile)$/.test(key))
+  return [behavior === 'content-visible' ? '显示条件' : '隐藏条件', ...terms.map(([key, value]) => key + '=' + value)].join(' · ')
+}
+
+export function readingVisibility(attrs: Attributes, metadata: Metadata): boolean | undefined {
+  if (attrs.classes.includes('hidden')) return false
+  const visible = attrs.classes.includes('content-visible')
+  if (!visible && !attrs.classes.includes('content-hidden')) return true
+  let unknown = false
+  for (const [key, value] of Object.entries(attrs.values)) {
+    const condition = /^(when|unless)-(format|meta|profile)$/.exec(key)
+    if (!condition) continue
+    const kind = condition[2]
+    const field = kind === 'meta' ? metadataValue(metadata, value) : undefined
+    if (kind === 'profile' || kind === 'meta' && field === undefined) { unknown = true; continue }
+    const match = kind === 'format' ? ['html', 'html5', 'html:js'].includes(value) : field === true
+    if (match !== (condition[1] === 'when')) return !visible
+  }
+  return unknown ? undefined : visible
 }
 
 export const identifier = /^[\p{L}\p{N}_][\p{L}\p{N}_:.-]*$/u
@@ -27,23 +54,44 @@ export function parseAttributes(source: string): Attributes | null {
 export interface InlinePart {
   from: number
   to: number
-  kind: 'reference' | 'span' | 'link' | 'sup' | 'sub'
+  kind: 'reference' | 'span' | 'link' | 'sup' | 'sub' | 'shortcode' | 'code' | 'raw'
   text: string
+  target?: string
   attributes?: Attributes
 }
 
-export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>): InlinePart[] {
+export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>) {
+  if (targets.has(id)) return id
+  const split = id.indexOf('-')
+  if (split > 0 && (crossref.test(id) || custom?.has(id.slice(0, split).toLowerCase()))) {
+    return id.slice(0, split).toLowerCase() + id.slice(split)
+  }
+}
+
+export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>): InlinePart[] {
   if (!/[@{~^]/.test(text)) return []
   const parts: InlinePart[] = []
-  const tokens = /\\.|(?<ticks>`+)(?!`).*?\k<ticks>(?!`)|(?<math>\${1,2})(?!\$).+?\k<math>|\[\[[^\]]*\]\]|(?<link>!?\[(?:\\.|[^\]\\])*\]\((?:\\.|[^()\\]|\([^()]*\))*\))(?<linkAttrs>\{(?:[^{}"']|"[^"]*"|'[^']*')+\})?|<[^>\n]+>|\[(?<span>(?:\\.|[^\]\\])*)\](?<attrs>\{(?:[^{}"'`]|"[^"]*"|'[^']*')+\})|(?<![\p{L}\p{N}_.@\\])@(?<id>[\p{L}\p{N}_-]+(?:[.:][\p{L}\p{N}_-]+)*)|(?<![~^])(?<script>[~^])(?<value>[^\s~^]+)\k<script>(?![~^])/gu
-  for (const match of text.matchAll(tokens)) {
+  const tokens = /\\.|(?<code>(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`))(?<codeAttrs>\{(?:[^{}"']|"[^"]*"|'[^']*')+\})?|(?<math>\${1,2})(?!\$).+?\k<math>|\[\[[^\]]*\]\]|(?<shortcode>\{\{\{?<)|(?<link>!?\[(?:\\.|[^\]\\])*\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))(?<linkAttrs>\{(?:[^{}"']|"[^"]*"|'[^']*')+\})?|<[^>\n]+>|\[(?<span>(?:\\.|[^\]\\])*)\](?<attrs>\{(?:[^{}"'`]|"[^"]*"|'[^']*')+\})|(?<![\p{L}\p{N}_.@\\])@(?<id>[\p{L}\p{N}_-]+(?:[.:][\p{L}\p{N}_-]+)*)|(?<![~^])(?<script>[~^])(?<value>[^\s~^]+)\k<script>(?![~^])/gu
+  let match: RegExpExecArray | null
+  while ((match = tokens.exec(text))) {
     const g = match.groups!
     const from = match.index, to = from + match[0].length
-    if (g.attrs || g.linkAttrs) {
+    if (g.codeAttrs) {
+      const attributes = parseAttributes(g.codeAttrs)
+      if (attributes) parts.push({ from, to, kind: 'code', text: g.code, attributes })
+      else if (/^\{=[\w-]+\}$/.test(g.codeAttrs)) parts.push({ from, to, kind: 'raw', text: g.code })
+    } else if (g.shortcode) {
+      const end = shortcodeEnd(text, from)
+      if (end > from) {
+        parts.push({ kind: 'shortcode', from, to: end, text: text.slice(from, end) })
+        tokens.lastIndex = end
+      }
+    } else if (g.attrs || g.linkAttrs) {
       const attributes = parseAttributes(g.attrs ?? g.linkAttrs)
       if (attributes) parts.push({ from, to, kind: g.link ? 'link' : 'span', text: g.link ?? g.span, attributes })
-    } else if (g.id && (crossref.test(g.id) || targets.has(g.id))) {
-      parts.push({ from, to, kind: 'reference', text: g.id })
+    } else if (g.id) {
+      const target = referenceId(g.id, targets, custom)
+      if (target) parts.push({ from, to, kind: 'reference', text: g.id, target })
     } else if (g.script) parts.push({ from, to, kind: g.script === '^' ? 'sup' : 'sub', text: g.value })
   }
   return parts

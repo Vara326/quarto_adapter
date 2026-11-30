@@ -5,6 +5,7 @@ import { Navigation } from './navigation'
 import { adaptReading } from './reading'
 import { quartoEditor } from './editor'
 import { registerNewNote } from './create-note'
+import { ProjectFiles } from './projects'
 
 export default class QuartoAdapter extends Plugin {
   onload() {
@@ -14,12 +15,13 @@ export default class QuartoAdapter extends Plugin {
     const extensions = ['qmd', 'rmd', 'rmarkdown'].filter(ext => !registry?.getTypeByExtension?.(ext))
     if (extensions.length) this.registerExtensions(extensions, 'markdown')
     registerNewNote(this)
+    const projects = new ProjectFiles(this)
     const index = new NoteIndex(this)
     index.start()
     adaptNativeViews(this)
-    const navigation = new Navigation(this, index)
+    const navigation = new Navigation(this, index, projects)
     navigation.start()
-    adaptReading(this, navigation)
-    this.registerEditorExtension(quartoEditor(navigation))
+    adaptReading(this, navigation, projects)
+    this.registerEditorExtension(quartoEditor(navigation, projects))
   }
 }

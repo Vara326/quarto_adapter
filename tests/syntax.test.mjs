@@ -112,3 +112,82 @@ test('同一行上的属性修改会使阅读视图刷新', () => {
   }
   assert.equal(textStyle(parseAttributes('{style="color: red; position:fixed; background-color:url(a)"}')), 'color:red')
 })
+
+test('图形单元解析各自的 YAML 选项，首字母大写的引用指向原标签', () => {
+  const view = project([
+    '---', 'crossref:', '  custom:', '    - key: mov', '---',
+    '```{mermaid}', '%%| label: fig-flow', '%%| fig-cap: >-', '%%|   Two stage', '%%|   process', 'flowchart LR', 'A-->B', '```',
+    '```{dot}', '//| label: fig-dot', 'digraph { A -> B }', '//| label: fig-late', '```',
+    '[-@Fig-flow; @Fig-dot] @Mov-Intro [@Author2024]', '```{.mermaid}', 'flowchart TD', '```'
+  ].join('\n'))
+  assert.equal(view.doc.targets.get('fig-flow')[0].title, 'Two stage process')
+  assert.equal(view.doc.cells.get(5).bodyStart, 10)
+  assert.equal(view.doc.cells.get(13).diagram, 'dot')
+  assert.equal(view.doc.cells.get(19).diagram, undefined)
+  assert.equal(view.doc.targets.has('fig-late'), false)
+  assert.match(view.text, /data-qmd-ref="fig-flow" href="#fig-flow">@Fig-flow</)
+  assert.match(view.text, /data-qmd-ref="mov-Intro"/)
+  assert.match(view.text, /\[@Author2024\]/)
+})
+
+test('在正文展开静态短代码，保留源稿行数、转义和运行时短代码', () => {
+  const source = [
+    '---', 'params:', '  label: "A & B"', '---',
+    '{{< meta params.label >}} {{< var item.name >}} {{< kbd Ctrl+S >}}',
+    '{{{< kbd Esc >}}} `{{< kbd Tab >}}` {{< env HOME >}} {{< extension @fig-x >}}',
+    '{{< video "media/a b.mp4"', 'title="本地演示"', '>}}', '{{< pagebreak >}}',
+    '```{.markdown shortcodes=false}', '{{< kbd Ctrl+S >}}', '```'
+  ].join('\r\n')
+  const view = project(source, { metadata: {}, variables: { item: { name: '变量' } }, bibliographies: [] })
+  const lines = view.text.split('\n')
+  assert.equal(lines.length, source.split('\r\n').length)
+  assert.match(lines[4], /A &amp; B.*变量.*<kbd[^>]*>Ctrl\+S<\/kbd>/)
+  assert.match(lines[5], /\{\{&lt; kbd Esc &gt;\}\}/)
+  assert.match(lines[5], /`\{\{< kbd Tab >\}\}`/)
+  assert.doesNotMatch(lines[5], /data-qmd-ref/)
+  assert.match(lines[6], /data-qmd-resource="media\/a b.mp4".*>本地演示</)
+  assert.deepEqual(lines.slice(7, 9), ['', ''])
+  assert.match(lines[9], /role="separator"/)
+  assert.equal(lines[11], '{{< kbd Ctrl+S >}}')
+  assert.equal(view.source, source)
+})
+
+test('阅读视图识别嵌套 HTML 和元数据条件，未知配置保留说明', () => {
+  const source = [
+    '---', 'params:', '  draft: true', '---', '::: {.content-visible when-format="html"}',
+    '[公开]{.content-hidden when-meta="params.draft"} [草稿]{.content-visible when-meta="params.draft"}',
+    '::: {.content-visible unless-format="html"}', '打印版', ':::', ':::',
+    '::: {.content-hidden when-profile="dev"}', '部署相关', ':::'
+  ].join('\n')
+  const view = project(source)
+  assert.match(view.text, /草稿/)
+  assert.doesNotMatch(view.text, /公开|打印版/)
+  assert.match(view.text, /隐藏条件 · when-profile=dev/)
+  assert.equal(view.doc.divs.size, 3)
+  assert.equal(view.text.split('\n').length, source.split('\n').length)
+})
+
+test('普通花括号和转义示例保留原文，行内代码可附加属性和原始格式', () => {
+  const source = ['普通文本 {#not-an-anchor}', '\\[示例]{#not-a-span}', '`@fig-raw`{#snippet .mark}',
+    '换行 `<br>`{=html}', '![图][plot]{#fig-plot}', '', '[plot]: diagram.svg'].join('\n')
+  const view = project(source)
+  assert.deepEqual([...view.doc.targets.keys()], ['snippet', 'fig-plot'])
+  assert.equal(view.text.split('\n')[0], '普通文本 {#not-an-anchor}')
+  assert.match(view.text, /`@fig-raw`<span data-qmd-link-attrs/)
+  assert.match(view.text, /`<br>`<small class="qmd-raw-format">html<\/small>/)
+  assert.doesNotMatch(view.text, /data-qmd-ref=/)
+})
+
+test('独立文件嵌入、图形与书目路径使用当前文档和最近项目', () => {
+  const context = { metadata: { format: { html: { 'code-fold': true } } }, variables: {}, root: 'Book', bibliographies: ['Book/refs.bib'] }
+  const source = ['---', 'format: html', 'bibliography: local.yaml', '---', '{{< include ../piece.qmd >}}',
+    '{{< video /clips/demo.mp4 >}}', '{{< embed ../notebook.ipynb#cell >}}',
+    '```{dot}', '//| file: /diagrams/flow.dot', '```'].join('\n')
+  const view = project(source, context, 'Book/part/note.qmd')
+  assert.equal(view.doc.defaults['code-fold'], true)
+  assert.deepEqual(view.doc.bibliographies, ['Book/refs.bib', 'Book/part/local.yaml'])
+  assert.deepEqual([...view.diagramFiles], ['Book/diagrams/flow.dot'])
+  assert.match(view.text, /!\[\[\/Book\/piece.qmd\]\]/)
+  assert.match(view.text, /!\[\[\/Book\/clips\/demo.mp4\]\]/)
+  assert.match(view.text, /data-qmd-resource="..\/notebook.ipynb#cell"/)
+})

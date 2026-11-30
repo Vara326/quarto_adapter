@@ -1,6 +1,7 @@
 import { around } from 'monkey-around'
-import { iterateCacheRefs, Notice, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
+import { iterateCacheRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
 import { parseDocument, type Target } from './syntax'
+import { resolvePath } from './metadata'
 
 type EachRef = (ref: Reference) => void
 type EachFileRef = (path: string, ref: Reference) => void
@@ -30,7 +31,7 @@ export function isQmd(path: string | undefined) {
 }
 
 export class NoteIndex {
-  private entries = new Map<TFile, { cache: CachedMetadata, targets: Destination[] }>()
+  private entries = new Map<TFile, { cache: CachedMetadata, targets: Destination[], relativeLinks: Set<string> }>()
   private byId = new Map<string, Set<Destination>>()
   private pending = new Set<TFile>()
   private versions = new WeakMap<TFile, number>()
@@ -61,6 +62,11 @@ export class NoteIndex {
     plugin.register(around(host, {
       getCache: next => function(this: HostCache, path) { return (isQmd(path) && cacheFor(path)) || next.call(this, path) },
       getLinkpathDest: next => function(this: HostCache, link, source) {
+        const origin = isQmd(source) && vault.getFileByPath(source)
+        if (origin && entries.get(origin)?.relativeLinks.has(link)) {
+          const relative = resolvePath(source, link)
+          if (relative && vault.getFileByPath(relative)) return next.call(this, './' + link, source)
+        }
         const found = next.call(this, link, source)
         if (found.length || !link || isQmd(link)) return found
         return next.call(this, link + '.qmd', source)
@@ -223,7 +229,13 @@ export class NoteIndex {
           }
           const targets = Array.from(doc.targets.values()).flatMap(group => group.map(t => ({ ...t, file })))
           this.removeTargets(file)
-          this.entries.set(file, { cache, targets })
+          const relativeLinks = new Set<string>()
+          for (const ref of [...(cache.links ?? []), ...(cache.embeds ?? [])]) {
+            if (!/^!?\[(?!\[)/.test(ref.original)) continue
+            const link = parseLinktext(ref.link).path
+            if (/^(?![./])[^:#?]+\.[\w-]+$/u.test(link)) relativeLinks.add(link)
+          }
+          this.entries.set(file, { cache, targets, relativeLinks })
           for (const target of targets) {
             let matches = this.byId.get(target.id)
             if (!matches) this.byId.set(target.id, matches = new Set())
