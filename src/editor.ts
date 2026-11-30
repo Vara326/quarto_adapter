@@ -8,10 +8,31 @@ import { dimension, inlineClasses, textStyle } from './projection'
 import { conditionLabel, inlineParts } from './inline'
 import { blockTitle, parseDocument, type CodeCell, type DivBlock, type QuartoDocument } from './syntax'
 import { shortcodeView } from './shortcodes'
+import { SourceHighlights } from './highlight'
 
 const refresh = StateEffect.define<void>()
-type PrismToken = string | { type: string, length: number }
+type PrismToken = string | { type: string, alias?: string | string[], content: PrismToken | PrismToken[] }
 interface Prism { languages: Record<string, object>; tokenize(text: string, grammar: object): PrismToken[] }
+
+function codeColors(prism: Prism | undefined, language: string, source: string, offset: number) {
+  const tokens: Range<Decoration>[] = []
+  const name = language === 'ojs' ? 'javascript' : language
+  const grammar = prism?.languages[name]
+  if (!prism || !Object.hasOwn(prism.languages, name) || typeof grammar !== 'object' || !grammar) return tokens
+  const paint = (token: PrismToken, classes: string) => {
+    if (typeof token === 'string') {
+      const next = offset + token.length
+      if (classes && next > offset) tokens.push(Decoration.mark({ class: 'qmd-token token ' + classes }).range(offset, next))
+      offset = next
+    } else {
+      const style = [token.type].concat(token.alias ?? []).join(' ')
+      if (Array.isArray(token.content)) token.content.forEach(child => paint(child, style))
+      else paint(token.content, style)
+    }
+  }
+  for (const token of prism.tokenize(source, grammar)) paint(token, '')
+  return tokens
+}
 
 class Label extends WidgetType {
   constructor(readonly text: string, readonly className: string, readonly follow?: (id: string, event: MouseEvent) => void,
@@ -59,10 +80,10 @@ function insideBlock(doc: QuartoDocument, line: number) {
 export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
   let prism: Prism | undefined
   let loading: Promise<void> | undefined
-  return ViewPlugin.fromClass(class {
+  const plugin = ViewPlugin.fromClass(class {
     decorations: DecorationSet = Decoration.none
     private doc?: QuartoDocument
-    private cells: CodeCell[] = []
+    private source?: SourceHighlights
     private colors = new Map<CodeCell, Range<Decoration>[]>()
     private path = ''
     private timer?: number
@@ -111,45 +132,36 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
       this.colors.clear()
       if (!isQmd(this.path)) {
         this.doc = undefined
-        this.cells = []
+        this.source = undefined
         this.decorations = Decoration.none
         return
       }
       this.doc = parseDocument(state.doc.toString(), projects.forFile(this.path), this.path)
       const editor = state.field(editorInfoField, false)?.editor
       if (editor) navigation.editorDocuments.set(editor, { path: this.path, doc: this.doc })
-      this.cells = Array.from(this.doc.cells.values())
-      if (this.cells.length && !prism && !loading) {
-        loading = loadPrism().then(value => { prism = value }).catch(() => {})
-      }
-      if (this.cells.length && !prism && !this.awaitingColors && loading) {
-        this.awaitingColors = true
-        loading.then(() => { this.awaitingColors = false; if (prism) this.signal() })
-      }
+      this.source = new SourceHighlights(this.doc)
       this.decorate()
     }
 
+    private requestColors() {
+      if (prism || this.awaitingColors) return
+      loading ??= loadPrism().then(value => { prism = value }).finally(() => { loading = undefined })
+      this.awaitingColors = true
+      void loading.then(() => this.signal(), () => undefined).finally(() => { this.awaitingColors = false })
+    }
+
     private highlight(cell: CodeCell, from: number, to: number, ranges: Range<Decoration>[]) {
-      const grammar = prism?.languages[cell.language]
-      if (!prism || !Object.hasOwn(prism.languages, cell.language) || typeof grammar !== 'object' || !grammar) return
       const text = this.view.state.doc
-      if (cell.start + 2 > text.lines) return
-      const begin = text.line(cell.start + 2).from
+      if (!prism || cell.bodyStart >= text.lines) return
+      const begin = text.line(cell.bodyStart + 1).from
       const finish = cell.end >= text.lines ? text.length : text.line(cell.end + 1).from
       if (finish <= begin || from >= finish || to <= begin) return
       const whole = finish - begin < 32000
       let tokens = whole ? this.colors.get(cell) : undefined
       if (!tokens) {
-        let offset = whole ? begin : Math.max(from, begin)
+        const offset = whole ? begin : Math.max(from, begin)
         const end = whole ? finish : Math.min(to, finish)
-        tokens = []
-        for (const token of prism.tokenize(text.sliceString(offset, end), grammar)) {
-          const next = offset + token.length
-          if (typeof token !== 'string' && next > offset) {
-            tokens.push(Decoration.mark({ class: 'qmd-token token ' + token.type }).range(offset, next))
-          }
-          offset = next
-        }
+        tokens = codeColors(prism, cell.language, text.sliceString(offset, end), offset)
         if (whole) this.colors.set(cell, tokens)
       }
       for (const token of tokens) if (token.to > from && token.from < to) {
@@ -159,7 +171,7 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
 
     private decorate() {
       const doc = this.doc
-      if (!doc) return
+      if (!doc || !this.source) return
       const view = this.view, state = view.state
       const live = state.field(editorLivePreviewField, false)
       const ranges: Range<Decoration>[] = []
@@ -169,25 +181,47 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
         const colored = new Set<CodeCell>()
         for (let number = first; number <= last; number++) {
           const i = number - 1, line = state.doc.line(number)
-          const cell = atLine(this.cells, i, startLine, endLine)
-          if (cell && !colored.has(cell)) {
+          const cell = atLine(doc.fences, i, startLine, endLine)
+          if (cell && doc.cells.has(cell.start) && !colored.has(cell)) {
+            this.requestColors()
             this.highlight(cell, visible.from, visible.to, ranges)
             colored.add(cell)
           }
-          if (!live || !line.length || decorated.has(i)) continue
+          if (decorated.has(i)) continue
           decorated.add(i)
-          const editing = state.selection.ranges.some(range => range.from <= line.to && range.to >= line.from)
+          const block = insideBlock(doc, i)
+          if (block) {
+            const guide = live ? 'qmd-editor-block qmd-editor-' + block.kind : 'qmd-source-block'
+            ranges.push(Decoration.line({ class: guide }).range(line.from))
+            if (block.captionLines && i >= block.captionLines.start && i <= block.captionLines.end) {
+              ranges.push(Decoration.line({ class: 'qmd-source-caption' }).range(line.from))
+            }
+          }
+          const sourceMarks = this.source.line(i, line.text, cell)
+          for (const mark of sourceMarks) {
+            if (mark.to <= mark.from) continue
+            const from = line.from + mark.from, to = line.from + mark.to
+            ranges.push(Decoration.mark({ class: 'qmd-syntax-' + mark.kind }).range(from, to))
+            if (mark.language) {
+              this.requestColors()
+              for (const token of codeColors(prism, mark.language, line.text.slice(mark.from, mark.to), from)) ranges.push(token)
+            }
+          }
+          if (!live || !line.length) continue
+          const wrapped = doc.wrappedAttributes.get(i)
+          const editFrom = wrapped ? state.doc.line(wrapped.start + 1).from : line.from
+          const editTo = wrapped ? state.doc.line(wrapped.end + 1).to : line.to
+          const editing = state.selection.ranges.some(range => range.from <= editTo && range.to >= editFrom)
           const replace = (from: number, to: number, widget?: Label) => {
             if (!editing && to > from) ranges.push(Decoration.replace({ widget }).range(line.from + from, line.from + to))
           }
           const attrs = doc.attributes.get(i)
           if (doc.literals.has(i)) {
-            if (attrs) replace(attrs.from, line.length)
+            if (wrapped) replace(0, line.length)
+            else if (attrs) replace(attrs.from, line.length)
             continue
           }
-          const block = insideBlock(doc, i)
           if (block) {
-            ranges.push(Decoration.line({ class: 'qmd-editor-block qmd-editor-' + block.kind }).range(line.from))
             if (i === block.start || i === block.end) {
               const title = block.titleLine >= 0 ? blockTitle({ ...block, title: '' }) : blockTitle(block)
               const label = i === block.start && title ? new Label(title, 'qmd-editor-title') : undefined
@@ -210,7 +244,11 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
           if (editing) continue
           const inline = inlineParts(line.text, doc.targets, doc.crossrefKinds)
           if (attrs && !inline.some(p => p.attributes && p.to === line.text.trimEnd().length)) replace(attrs.from, line.length)
+          const syntaxStarts = new Set(sourceMarks.map(mark => mark.from))
           for (const part of inline) {
+            const marker = part.kind === 'span' ? part.from + part.text.length + 2 :
+              part.kind === 'link' || part.kind === 'code' || part.kind === 'raw' ? part.from + part.text.length : part.from
+            if (!syntaxStarts.has(marker)) continue
             if (part.kind === 'reference') {
               replace(part.from, part.to, new Label('@' + part.text, 'qmd-reference', this.followReference, part.target))
             } else if (part.kind === 'link' || part.kind === 'code' || part.kind === 'raw') {
@@ -235,4 +273,6 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
       this.decorations = Decoration.set(ranges, true)
     }
   }, { decorations: value => value.decorations })
+  return [plugin, EditorView.editorAttributes.of(view =>
+    isQmd(view.state.field(editorInfoField, false)?.file?.path) ? { class: 'qmd-editor' } : null)]
 }

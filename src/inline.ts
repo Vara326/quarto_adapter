@@ -32,12 +32,13 @@ export function readingVisibility(attrs: Attributes, metadata: Metadata): boolea
 }
 
 export const identifier = /^[\p{L}\p{N}_][\p{L}\p{N}_:.-]*$/u
+export const attributeList = /\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+\}/
 const crossref = /^(?:sec|fig|tbl|eq|lst|thm|lem|cor|prp|cnj|def|exm|exr|sol|rem|nte|tip|wrn|cau|imp|prf|alg|vid)-/i
 
 export function parseAttributes(source: string): Attributes | null {
   const data: Attributes = { id: '', classes: [], values: Object.create(null) }
-  const tokens = /(?:^|\s+)(?:([#.])([^\s{}]+)|([\w:-]+)=(?:"([^"]*)"|'([^']*)'|([^\s{}]+))|(-))(?=\s|$)/gy
-  const body = source.trim().replace(/^\{(.*)\}$/, '$1').trim()
+  const tokens = /(?:^|\s+)(?:([#.])([^\s{}]+)|([\w:-]+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s{}]+))|(-))(?=\s|$)/gy
+  const body = source.trim().replace(/^\{([\s\S]*)\}$/, '$1').trim()
   let match: RegExpExecArray | null
   while ((match = tokens.exec(body))) {
     if (match[1]) {
@@ -68,30 +69,52 @@ export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, c
   }
 }
 
+const captureAttributes = (name: string) => '(?<' + name + '>' + attributeList.source + ')'
+const inlinePattern = [
+  /\\.|<!--.*?(?:-->|$)|\[\[[^\]]*\]\]|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>\[\]{}]+/,
+  /(?<code>(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
+  /(?<math>\${1,2})(?![\s$])(?:\\.|[^$\\])+?(?<!\s)\k<math>(?!\d)/,
+  /(?<ojs>\$\{(?:[^{}$`"'\n]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\{[^{}\n]*\})+\})(?=$|[\s.,;:!?，。；：！？、)\]])/u,
+  /(?<shortcode>\{\{\{?<)/,
+  /(?<link>!?\[(?<linkText>(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))/.source + captureAttributes('linkAttrs') + '?',
+  /\[(?<span>(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)\]/.source + captureAttributes('attrs'),
+  /(?<footnote>\[\^[^\s\]]+\]:?|\^\[)/,
+  /(?<![\p{L}\p{M}\p{N}_.@])@(?:\{(?<bracedId>[^{}\s]+)\}|(?<id>[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*))/u,
+  /(?<![~^])(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
+].map(pattern => typeof pattern === 'string' ? pattern : pattern.source).join('|')
+
+export function* inlineMatches(text: string) {
+  const tokens = new RegExp(inlinePattern, 'gsu')
+  let match: RegExpExecArray | null
+  while ((match = tokens.exec(text))) {
+    if (match.groups!.shortcode) {
+      const end = shortcodeEnd(text, match.index)
+      if (end < 0) continue
+      tokens.lastIndex = end
+    }
+    yield { match, to: tokens.lastIndex }
+  }
+}
+
 export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>): InlinePart[] {
   if (!/[@{~^]/.test(text)) return []
   const parts: InlinePart[] = []
-  const tokens = /\\.|(?<code>(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`))(?<codeAttrs>\{(?:[^{}"']|"[^"]*"|'[^']*')+\})?|(?<math>\${1,2})(?!\$).+?\k<math>|\[\[[^\]]*\]\]|(?<shortcode>\{\{\{?<)|(?<link>!?\[(?:\\.|[^\]\\])*\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))(?<linkAttrs>\{(?:[^{}"']|"[^"]*"|'[^']*')+\})?|<[^>\n]+>|\[(?<span>(?:\\.|[^\]\\])*)\](?<attrs>\{(?:[^{}"'`]|"[^"]*"|'[^']*')+\})|(?<![\p{L}\p{N}_.@\\])@(?<id>[\p{L}\p{N}_-]+(?:[.:][\p{L}\p{N}_-]+)*)|(?<![~^])(?<script>[~^])(?<value>[^\s~^]+)\k<script>(?![~^])/gu
-  let match: RegExpExecArray | null
-  while ((match = tokens.exec(text))) {
+  for (const { match, to } of inlineMatches(text)) {
     const g = match.groups!
-    const from = match.index, to = from + match[0].length
+    const from = match.index
     if (g.codeAttrs) {
       const attributes = parseAttributes(g.codeAttrs)
       if (attributes) parts.push({ from, to, kind: 'code', text: g.code, attributes })
       else if (/^\{=[\w-]+\}$/.test(g.codeAttrs)) parts.push({ from, to, kind: 'raw', text: g.code })
     } else if (g.shortcode) {
-      const end = shortcodeEnd(text, from)
-      if (end > from) {
-        parts.push({ kind: 'shortcode', from, to: end, text: text.slice(from, end) })
-        tokens.lastIndex = end
-      }
+      parts.push({ kind: 'shortcode', from, to, text: text.slice(from, to) })
     } else if (g.attrs || g.linkAttrs) {
       const attributes = parseAttributes(g.attrs ?? g.linkAttrs)
       if (attributes) parts.push({ from, to, kind: g.link ? 'link' : 'span', text: g.link ?? g.span, attributes })
-    } else if (g.id) {
-      const target = referenceId(g.id, targets, custom)
-      if (target) parts.push({ from, to, kind: 'reference', text: g.id, target })
+    } else if (g.id || g.bracedId) {
+      const id = g.id ?? g.bracedId
+      const target = referenceId(id, targets, custom)
+      if (target) parts.push({ from, to, kind: 'reference', text: id, target })
     } else if (g.script) parts.push({ from, to, kind: g.script === '^' ? 'sup' : 'sub', text: g.value })
   }
   return parts

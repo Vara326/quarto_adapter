@@ -1,6 +1,6 @@
-import { conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
+import { attributeList, conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
 import { bibliographyPaths, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
-import { shortcodeEnd } from './shortcodes.ts'
+import { multilineShortcode } from './shortcodes.ts'
 
 export interface Target {
   id: string
@@ -16,6 +16,7 @@ export interface DivBlock {
   title: string
   titleLine: number
   caption?: string
+  captionLines?: { start: number, end: number }
   kind: string
   children: DivBlock[]
 }
@@ -30,6 +31,7 @@ export interface CodeCell {
 }
 
 export interface QuartoDocument {
+  lines: string[]
   metadata: Metadata
   defaults: Metadata
   variables: Metadata
@@ -39,6 +41,7 @@ export interface QuartoDocument {
   targets: Map<string, Target[]>
   divs: Map<number, DivBlock>
   roots: DivBlock[]
+  fences: CodeCell[]
   cells: Map<number, CodeCell>
   literals: Set<number>
   attributes: Map<number, { from: number, data: Attributes }>
@@ -47,11 +50,12 @@ export interface QuartoDocument {
   tableCaptions: Map<number, string>
   tableHeaders: Map<number, number | null>
   multilineShortcodes: Map<number, { source: string, end: number }>
+  wrappedAttributes: Map<number, { start: number, end: number, text: string }>
 }
 
-const option = /^\s*(?:#|\/\/|--|%%?|;)\| ?(.*)$/
+export const cellOption = /^(\s*(?:#|\/\/|--|%%?|;)\|) ?(.*)$/
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
-const trailing = /\s*(\{(?:[^{}"'\n]|"[^"\n]*"|'[^'\n]*')+\})\s*#*\s*$/u
+const trailing = new RegExp('\\s*(' + attributeList.source + ')\\s*#*\\s*$', 'u')
 const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 const theoremKinds: Record<string, string> = {
   thm: '定理', lem: '引理', cor: '推论', prp: '命题', cnj: '猜想',
@@ -63,6 +67,25 @@ export function endAttributes(text: string) {
   const match = trailing.exec(text)
   const data = match && parseAttributes(match[1])
   return match && data ? { from: match.index, data } : undefined
+}
+
+export function openBlockAttribute(text: string) {
+  if (!text.includes('{') || !/^ {0,3}(?:#{1,6}\s|:{3,})/.test(text)) return -1
+  return /(?<![\\$])\{(?=\s*(?:[#.-]|[\w:-]+=|$))[^{}`]*$/.exec(text)?.index ?? -1
+}
+
+function wrappedBlockAttributes(lines: string[], start: number) {
+  const open = openBlockAttribute(lines[start])
+  if (open < 0) return
+  for (let end = start + 1; end < lines.length; end++) {
+    const next = lines[end]
+    if (!next.trim() || /^\s*(?:#{1,6}\s|:{3,}|`{3,}|~{3,})/.test(next)) break
+    if (!/\}\s*(?:#+|:{3,})?\s*$/.test(next)) continue
+    const text = lines.slice(start, end + 1).join(' ')
+    const attrs = endAttributes(text.replace(/\s+:{3,}\s*$/, ''))
+    if (attrs && text.indexOf('{', attrs.from) === open) return { start, end, text }
+    break
+  }
 }
 
 function blockKind(attrs: Attributes): string {
@@ -90,7 +113,7 @@ function floatCaption(block: DivBlock, lines: string[], doc: QuartoDocument) {
   const list = block.kind === 'list-table'
   const prefix = block.attributes.id.split('-')[0]
   if (!list && !['fig', 'tbl', 'lst'].includes(prefix) && !doc.crossrefKinds.has(prefix)) return
-  let start = block.start + 1, end = block.end - 1
+  let start = (doc.wrappedAttributes.get(block.start)?.end ?? block.start) + 1, end = block.end - 1
   while (start <= end && !lines[start].trim()) start++
   while (start <= end && !lines[end].trim()) end--
   if (start >= end) return
@@ -104,6 +127,7 @@ function floatCaption(block: DivBlock, lines: string[], doc: QuartoDocument) {
     start = first
   }
   if (doc.literals.has(start) || doc.images.has(start) || doc.headings.has(start) || /^\s*(?:[|<>:]|[-*+]\s|!\[)/.test(lines[start])) return
+  block.captionLines = { start, end }
   return lines.slice(start, end + 1).map(line => line.trim()).join(' ')
 }
 
@@ -132,11 +156,12 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
   const defaults = { ...metadata, ...html }
   const custom = mapping(metadata.crossref).custom
   const doc: QuartoDocument = {
-    metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
+    lines, metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
     bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
     crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
-    targets: new Map(), divs: new Map(), roots: [], cells: new Map(), literals: new Set(),
-    attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map(), tableHeaders: new Map(), multilineShortcodes: new Map()
+    targets: new Map(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
+    attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map(), tableHeaders: new Map(),
+    multilineShortcodes: new Map(), wrappedAttributes: new Map()
   }
   const pending: DivBlock[] = []
   const nextSuffix = new Map<string, number>()
@@ -161,8 +186,8 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
   let firstContent = -1
   let rawEnd: RegExp | undefined
   for (let i = 0; i < lines.length; i++) {
-    const text = lines[i]
-    if (i <= front) {
+    let text = lines[i]
+    if (i <= front || doc.wrappedAttributes.has(i)) {
       doc.literals.add(i)
       continue
     }
@@ -174,9 +199,9 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
         code.cell.end = i
         code = undefined
       } else if (code.optionsOpen) {
-        const m = option.exec(text)
+        const m = cellOption.exec(text)
         if (m) {
-          code.optionLines.push(m[1])
+          code.optionLines.push(m[2])
           code.cell.bodyStart = i + 1
         } else if (text.trim()) finishOptions()
       }
@@ -184,7 +209,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
     }
     if (math >= 0) {
       doc.literals.add(i)
-      if (!/^\s*\$\$(?:\s*\{[^{}]*\})?\s*$/.test(text)) continue
+      if (!/(?<!\\)(?:\\\\)*\$\$\s*(?:\{[^{}]*\})?\s*$/.test(text)) continue
       const attrs = endAttributes(text)
       if (attrs) {
         doc.attributes.set(i, attrs)
@@ -213,7 +238,8 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
       const engine = /^\{\s*([a-zA-Z][\w+#.-]*)(?:[,\s]|\})/.exec(info)?.[1].toLowerCase()
       const raw = /^\{=([\w-]+)\}$/.exec(info)
       const language = (attrs?.classes[0] ?? spec?.[1] ?? raw?.[1] ?? '').toLowerCase()
-      const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1, language, options: Object.create(null) }
+      const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1,
+        language: language || (/^[\w+#.-]+$/.test(info) ? info.toLowerCase() : ''), options: Object.create(null) }
       if (engine === 'mermaid' || engine === 'dot') cell.diagram = engine
       if (attrs?.id) cell.options.label = attrs.id
       if (attrs) Object.assign(cell.options, attrs.values)
@@ -222,26 +248,29 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
         if (label) cell.options.label = label[1].replace(/^#/, '')
       }
       if (language || attrs?.id) doc.cells.set(i, cell)
+      doc.fences.push(cell)
       code = { marker: opener[1], cell, optionsOpen: !!engine, optionLines: [] }
       continue
     }
-    if (/^ {0,3}\$\$\s*$/.test(text)) {
+    const displayMath = /^ {0,3}\$\$(?!\$)/.exec(text)
+    if (displayMath && !/(?<!\\)(?:\\\\)*\$\$/.test(text.slice(displayMath[0].length))) {
       doc.literals.add(i)
       math = i
       continue
     }
     if (/^(?: {4}|\t)/.test(text)) { doc.literals.add(i); continue }
-    if (/^ {0,3}\{\{\{?</.test(text) && shortcodeEnd(text, text.indexOf('{')) < 0) {
-      let end = i + 1
-      while (end < lines.length && !/^\s*(?:\{\{<|:{3,}|`{3,}|~{3,}|#{1,6}\s)/.test(lines[end]) && !/>\s*\}\}/.test(lines[end])) end++
-      if (end < lines.length && />\s*\}\}\}?\s*$/.test(lines[end])) {
-        const source = lines.slice(i, end + 1).join('\n').trim()
-        if (shortcodeEnd(source, 0) === source.length) {
-          doc.multilineShortcodes.set(i, { source, end })
-          while (i < end) doc.literals.add(++i)
-          continue
-        }
+    if (/^ {0,3}\{\{\{?</.test(text)) {
+      const shortcode = multilineShortcode(lines, i)
+      if (shortcode) {
+        doc.multilineShortcodes.set(i, shortcode)
+        while (i < shortcode.end) doc.literals.add(++i)
+        continue
       }
+    }
+    const wrapped = wrappedBlockAttributes(lines, i)
+    if (wrapped) {
+      for (let line = i; line <= wrapped.end; line++) doc.wrappedAttributes.set(line, wrapped)
+      text = wrapped.text
     }
     const div = /^ {0,3}(:{3,})\s*(.*?)\s*$/.exec(text)
     if (div) {

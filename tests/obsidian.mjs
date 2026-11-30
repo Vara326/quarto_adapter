@@ -98,6 +98,61 @@ assert.equal(evaluate(() => {
 }), true)
 setMode(study, 'source', true)
 assert.equal(evaluate(() => !app.workspace.activeLeaf.view.contentEl.querySelector('.cm-content .qmd-reference')), true)
+const highlightFile = scope + '/Highlight.qmd'
+const highlightText = [
+  '## 方法 {#sec-methods}', '参见 @sec-methods 和 [@smith2020]。', '',
+  '::: {.callout-tip collapse="true"}', '按 {{< kbd Ctrl+S >}} 保存。', ':::', '',
+  '```{r}', '#| label: fig-result', '#| echo: false', 'mean(c(1, 2)) # <1>', '```', '',
+  '$$', '\\mathcal{V}(X,Y)=0 \\quad\\Longleftrightarrow\\quad X\\perp Y', '$$ {#eq-result}'
+].join('\n')
+evaluate(async (file, text) => { await app.vault.create(file, text); return true }, highlightFile, highlightText)
+setMode(highlightFile, 'source')
+evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 0, ch: 6 }); return true })
+await until('实时预览没有在编辑标题时显示标签颜色，或丢失了未编辑行的引用和快捷键', () => {
+  const el = app.workspace.activeLeaf.view.contentEl
+  const id = el.querySelector('.qmd-syntax-id')
+  const ref = el.querySelector('a.qmd-reference')
+  return id?.textContent === '#sec-methods' && getComputedStyle(id).color !== getComputedStyle(id.parentElement).color &&
+    ref?.textContent === '@sec-methods' && getComputedStyle(ref).color === getComputedStyle(id).color &&
+    el.querySelector('.qmd-syntax-citation')?.textContent === '@smith2020' && el.querySelector('.qmd-kbd')?.textContent === 'Ctrl+S'
+})
+evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 1, ch: 6 }); return true })
+await until('光标移动后交叉引用没有切换为可编辑的着色原文', () => {
+  const el = app.workspace.activeLeaf.view.contentEl
+  return el.querySelector('.qmd-syntax-reference')?.textContent === '@sec-methods' &&
+    !Array.from(el.querySelectorAll('.qmd-syntax-id')).some(id => id.textContent === '#sec-methods')
+})
+setMode(highlightFile, 'source', true)
+await until('源码模式的标签、引文、结构标记或代码单元高亮缺失', () => {
+  const el = app.workspace.activeLeaf.view.contentEl.querySelector('.cm-editor.qmd-editor')
+  if (!el) return false
+  const has = (cls, value) => Array.from(el.querySelectorAll('.qmd-syntax-' + cls)).some(x => x.textContent === value)
+  const ref = el.querySelector('.qmd-syntax-reference'), cite = el.querySelector('.qmd-syntax-citation')
+  const guide = el.querySelector('.qmd-source-block'), equation = el.querySelector('.HyperMD-math')
+  const annotation = el.querySelector('.qmd-syntax-annotation')
+  return ref && cite && getComputedStyle(ref).color !== getComputedStyle(cite).color &&
+    getComputedStyle(ref).textDecorationStyle === 'dotted' && guide && parseFloat(getComputedStyle(guide).borderInlineStartWidth) > 0 &&
+    equation && getComputedStyle(equation).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+    annotation?.textContent === '<1>' && getComputedStyle(annotation).outlineStyle === 'solid' &&
+    has('id', '#sec-methods') && has('id', '#eq-result') && has('class', '.callout-tip') && has('property', 'collapse') &&
+    has('shortcode', 'kbd') && has('engine', 'r') && has('property', 'label') && has('id', 'fig-result') && has('value', 'false') &&
+    !!el.querySelector('.qmd-token.number') && !el.querySelector('a.qmd-reference')
+})
+evaluate(() => {
+  const editor = app.workspace.activeLeaf.view.editor
+  editor.replaceRange('\n  .unnumbered', { line: 0, ch: editor.getLine(0).lastIndexOf('}') })
+  return true
+})
+await until('换行后的标题属性没有重新着色', () =>
+  Array.from(app.workspace.activeLeaf.view.contentEl.querySelectorAll('.qmd-syntax-class')).some(el => el.textContent === '.unnumbered'))
+evaluate(original => { app.workspace.activeLeaf.view.editor.setValue(original); return true }, highlightText)
+assert.equal(evaluate(async () => {
+  const view = app.workspace.activeLeaf.view
+  await view.save()
+  return app.vault.read(view.file)
+}), highlightText)
+setMode(target, 'source', true)
+assert.equal(evaluate(() => !!app.workspace.activeLeaf.view.contentEl.querySelector('.qmd-editor, [class*="qmd-syntax-"]')), false)
 setMode(study, 'preview')
 await readerReady(study)
 assert.deepEqual(evaluate(async () => {
@@ -372,7 +427,7 @@ cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
 assert.equal(cli('dev:errors'), 'No errors captured.')
-console.log('已验证图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
+console.log('已验证实时预览与源码高亮、图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
 await evaluate(async scope => {
   const folder = app.vault.getFolderByPath(scope)
   if (folder?.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')

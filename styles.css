@@ -120,3 +120,50 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .cm-line .qmd-token:is(.number, .boolean, .constant) { color: var(--code-value); }
 .cm-line .qmd-token:is(.function, .builtin) { color: var(--code-function); }
 .cm-line .qmd-token.punctuation { color: var(--code-punctuation); }
+.cm-line .qmd-token:is(.tag, .atrule, .selector, .class-name) { color: var(--code-keyword); }
+.cm-line .qmd-token:is(.attr-name, .property, .variable) { color: var(--code-property); }
+.cm-line .qmd-token:is(.attr-value, .regex) { color: var(--code-string); }
+
+.qmd-editor .qmd-syntax-delimiter { color: var(--text-muted); }
+.qmd-editor .qmd-syntax-id,
+.qmd-editor .qmd-syntax-reference,
+.qmd-editor a.qmd-reference { color: var(--color-blue); }
+.qmd-editor .qmd-syntax-reference {
+  text-decoration: underline dotted;
+  text-underline-offset: .18em;
+}
+.qmd-editor .qmd-syntax-citation,
+.qmd-editor .qmd-syntax-footnote { color: var(--color-purple); }
+.qmd-editor .qmd-syntax-class,
+.qmd-editor .qmd-syntax-shortcode,
+.qmd-editor .qmd-syntax-engine { color: var(--code-keyword); }
+.qmd-editor .qmd-syntax-engine,
+.qmd-editor .qmd-syntax-shortcode { font-weight: var(--font-semibold); }
+.qmd-editor .qmd-syntax-property,
+.qmd-editor .cm-hmd-frontmatter.cm-atom { color: color-mix(in srgb, var(--code-property) 62%, var(--text-normal)); }
+.qmd-editor .qmd-syntax-string { color: color-mix(in srgb, var(--code-string) 65%, var(--text-normal)); }
+.qmd-editor .qmd-syntax-value { color: var(--code-value); }
+.qmd-editor .qmd-syntax-comment { color: var(--text-muted); font-style: italic; }
+.qmd-editor .qmd-syntax-script,
+.qmd-editor .qmd-syntax-expression { text-decoration: underline dotted var(--text-muted); text-underline-offset: .2em; }
+.qmd-editor .qmd-syntax-caption,
+.qmd-editor .cm-line.qmd-source-caption { font-style: italic; color: var(--text-muted); }
+.qmd-editor .qmd-syntax-annotation {
+  color: var(--color-blue);
+  background-color: var(--background-secondary);
+  border-radius: .25em;
+  outline: 1px solid var(--background-modifier-border);
+}
+.qmd-editor .HyperMD-header :is(.qmd-syntax-id, .qmd-syntax-class, .qmd-syntax-property,
+  .qmd-syntax-value, .qmd-syntax-string, .qmd-syntax-delimiter) {
+  font-family: var(--font-monospace);
+  font-size: var(--font-text-size);
+  font-weight: var(--font-normal);
+}
+.qmd-editor .cm-line.qmd-source-block {
+  border-inline-start: 2px solid var(--background-modifier-border-hover);
+  padding-inline-start: .65em;
+}
+.qmd-editor .cm-line.HyperMD-math { background-color: var(--background-secondary); }
+.qmd-editor .cm-math.cm-formatting-math { color: var(--color-purple); }
+.qmd-editor .cm-math:is(.cm-tag, .cm-builtin, .cm-keyword):not(.cm-formatting-math) { color: var(--code-keyword); }

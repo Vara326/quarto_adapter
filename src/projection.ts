@@ -94,7 +94,7 @@ function signature(text: string) {
 
 export function project(source: string, context?: ProjectContext, path?: string): Projection {
   const doc = parseDocument(source, context, path)
-  const lines = source.split(/\r\n?|\n/)
+  const lines = doc.lines
   const offsets = [0]
   for (const m of source.matchAll(/\r\n?|\n/g)) offsets.push(m.index + m[0].length)
   const stack: DivBlock[] = []
@@ -113,9 +113,10 @@ export function project(source: string, context?: ProjectContext, path?: string)
     const block = doc.divs.get(i)
     const current = stack.at(-1)
     let prefix = '> '.repeat(stack.length)
-    let line = lines[i]
+    const wrapped = doc.wrappedAttributes.get(i)
+    let line = wrapped?.text ?? lines[i]
     if (block && i > hiddenEnd && readingVisibility(block.attributes, doc.defaults) === false) hiddenEnd = block.end
-    if (i <= hiddenEnd) { output.push(prefix.trimEnd()); continue }
+    if (i <= hiddenEnd || wrapped && i > wrapped.start) { output.push(prefix.trimEnd()); continue }
     const shortcode = doc.multilineShortcodes.get(i)
     if (shortcode) {
       shortcodeEndLine = shortcode.end

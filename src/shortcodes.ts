@@ -1,25 +1,46 @@
 import { metadataValue, scalar, type Metadata } from './metadata.ts'
 
-export function shortcodeEnd(text: string, start: number) {
-  const escaped = text.startsWith('{{{<', start)
-  let depth = 1, quote = ''
-  for (let i = start + (escaped ? 4 : 3); i < text.length; i++) {
-    const char = text[i]
-    if (quote) {
-      if (char === '\\') i++
-      else if (char === quote) quote = ''
-    } else if (char === '"' || char === "'") quote = char
-    else if (text.startsWith('{{<', i)) { depth++; i += 2 }
-    else if (char === '>') {
-      let close = i + 1
-      while (/\s/.test(text[close] ?? '')) close++
-      const braces = depth === 1 && escaped ? '}}}' : '}}'
-      if (!text.startsWith(braces, close)) continue
-      i = close + braces.length - 1
-      if (--depth === 0) return i + 1
+function shortcodeScanner() {
+  const closers: string[] = []
+  let quote = ''
+  return (text: string, start: number) => {
+    for (let i = start; i < text.length; i++) {
+      const char = text[i]
+      if (quote) {
+        if (char === '\\') i++
+        else if (char === quote) quote = ''
+      } else if (char === '"' || char === "'") quote = char
+      else if (text.startsWith('{{{<', i)) { closers.push('}}}'); i += 3 }
+      else if (text.startsWith('{{<', i)) { closers.push('}}'); i += 2 }
+      else if (char === '>' && closers.length) {
+        let close = i + 1
+        while (/\s/.test(text[close] ?? '')) close++
+        const braces = closers[closers.length - 1]
+        if (!text.startsWith(braces, close)) continue
+        i = close + braces.length - 1
+        closers.pop()
+        if (!closers.length) return i + 1
+      }
     }
+    return -1
   }
-  return -1
+}
+
+export function shortcodeEnd(text: string, start: number) {
+  return shortcodeScanner()(text, start)
+}
+
+export function multilineShortcode(lines: string[], start: number) {
+  const scan = shortcodeScanner()
+  const open = lines[start].indexOf('{')
+  if (scan(lines[start], open) >= 0) return
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^(?:\{\{\{?<|\s*(?:`{3,}|~{3,}|:{3,}|#{1,6}\s))/.test(lines[i])) break
+    const end = scan(lines[i], 0)
+    if (end < 0) continue
+    if (!lines[i].slice(end).trim()) return { source: lines.slice(start, i + 1).join('\n').trim(), end: i }
+    break
+  }
 }
 
 export interface ShortcodeView {
