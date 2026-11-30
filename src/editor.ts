@@ -12,19 +12,21 @@ type PrismToken = string | { type: string, length: number }
 interface Prism { languages: Record<string, object>; tokenize(text: string, grammar: object): PrismToken[] }
 
 class Label extends WidgetType {
-  constructor(readonly text: string, readonly className: string, readonly click?: (event: MouseEvent) => void) { super() }
-  eq(other: Label) { return !this.click && !other.click && this.text === other.text && this.className === other.className }
+  constructor(readonly text: string, readonly className: string, readonly follow?: (id: string, event: MouseEvent) => void) { super() }
+  eq(other: Label) { return this.text === other.text && this.className === other.className && this.follow === other.follow }
   toDOM(view: EditorView) {
-    const label = view.dom.ownerDocument.createElement(this.click ? 'a' : 'span')
+    const follow = this.follow
+    const label = view.dom.ownerDocument.createElement(follow ? 'a' : 'span')
     label.className = this.className
     label.textContent = this.text
-    if (this.click) {
-      label.setAttribute('href', '#' + this.text.slice(1))
-      label.onclick = event => { event.preventDefault(); event.stopPropagation(); this.click!(event) }
+    if (follow) {
+      const id = this.text.slice(1)
+      label.setAttribute('href', '#' + id)
+      label.onclick = event => { event.preventDefault(); event.stopPropagation(); follow(id, event) }
     }
     return label
   }
-  ignoreEvent() { return !!this.click }
+  ignoreEvent() { return !!this.follow }
 }
 
 function atLine<T>(items: T[], line: number, start: (item: T) => number, end: (item: T) => number) {
@@ -64,6 +66,14 @@ export function quartoEditor(navigation: Navigation) {
     private waiting = false
     private alive = true
     private awaitingColors = false
+    private followReference = (id: string, event: MouseEvent) => {
+      if (this.waiting) {
+        window.clearTimeout(this.timer)
+        this.signal()
+      }
+      const local = this.doc?.targets.get(id)
+      navigation.follow(id, this.path, event.metaKey || event.ctrlKey, local?.length === 1 ? local[0].line : undefined)
+    }
 
     constructor(private view: EditorView) { this.rebuild() }
 
@@ -192,9 +202,7 @@ export function quartoEditor(navigation: Navigation) {
           if (attrs && !inline.some(p => p.attributes && p.to === line.text.trimEnd().length)) replace(attrs.from, line.length)
           for (const part of inline) {
             if (part.kind === 'reference') {
-              const local = doc.targets.get(part.text)
-              replace(part.from, part.to, new Label('@' + part.text, 'qmd-reference', event =>
-                navigation.follow(part.text, this.path, event.metaKey || event.ctrlKey, local?.length === 1 ? local[0].line : undefined)))
+              replace(part.from, part.to, new Label('@' + part.text, 'qmd-reference', this.followReference))
             } else if (part.kind === 'link') {
               replace(part.from + part.text.length, part.to)
             } else {

@@ -169,10 +169,24 @@ const temporary = scope + '/Transient.qmd'
 await evaluate(async path => {
   const file = await app.vault.create(path, '# 过渡 {#sec-old}')
   await app.vault.modify(file, '# 临时 {#sec-middle}')
-  await app.vault.modify(file, '# 最终 {#sec-new}\n\n[[./Study.qmd]]')
+  await app.vault.modify(file, '可编辑正文。\n\n见 @sec-new。\n\n# 最终 {#sec-new}\n\n[[./Study.qmd]]')
   return true
 }, temporary)
 await until('快速保存后索引未指向最后一次修改', path => app.metadataCache.getCache(path)?.headings?.[0]?.heading === '最终', temporary)
+setMode(temporary, 'source')
+const editorLink = '.cm-content a.qmd-reference[href="#sec-new"]'
+await until('实时预览缺少本文引用', selector => !!app.workspace.activeLeaf.view.contentEl.querySelector(selector), editorLink)
+assert.equal(evaluate(selector => {
+  const view = app.workspace.activeLeaf.view
+  const link = view.contentEl.querySelector(selector)
+  view.editor.setCursor({ line: 0, ch: 2 })
+  view.editor.replaceRange('\n', { line: 3, ch: 0 })
+  if (view.contentEl.querySelector(selector) !== link) return false
+  link.click()
+  return true
+}, editorLink), true, '移动光标或编辑其他行时替换了原有引用链接')
+await until('引用未跳到移位后的标题', () => app.workspace.activeLeaf.view.editor.getCursor().line === 5)
+setMode(study, 'source')
 await evaluate(async path => { await app.vault.trash(app.vault.getFileByPath(path), false); return true }, temporary)
 await until('文件移走后仍有索引', path => !app.metadataCache.getCache(path) && !app.metadataCache.resolvedLinks[path], temporary)
 evaluate(async (scope, target) => {
@@ -207,6 +221,15 @@ perf.editMs = evaluate(() => {
   editor.replaceRange('末尾新增', { line: end, ch: 0 })
   return Math.round((performance.now() - start) * 10) / 10
 })
+const firstSectionLink = '.cm-content a.qmd-reference[href="#sec-item-0"]'
+await until('长文编辑器尚未显示引用', selector => !!app.workspace.activeLeaf.view.contentEl.querySelector(selector), firstSectionLink)
+evaluate(selector => {
+  const view = app.workspace.activeLeaf.view
+  view.editor.replaceRange('\n', { line: 0, ch: 0 })
+  view.contentEl.querySelector(selector).click()
+  return true
+}, firstSectionLink)
+await until('长文编辑后立即点击引用未跳到新行', () => app.workspace.activeLeaf.view.editor.getCursor().line === 1)
 setMode(study, 'source')
 cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
