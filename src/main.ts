@@ -3,6 +3,7 @@ import { NoteIndex } from './indexing'
 import { adaptNativeViews } from './native-views'
 import { Navigation } from './navigation'
 import { adaptReading } from './reading'
+import { quartoEditor } from './editor'
 import { registerNewNote } from './create-note'
 
 export default class QuartoAdapter extends Plugin {
@@ -18,5 +19,6 @@ export default class QuartoAdapter extends Plugin {
     const navigation = new Navigation(this, index)
     navigation.start()
     adaptReading(this, navigation)
+    this.registerEditorExtension(quartoEditor(navigation))
   }
 }

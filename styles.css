@@ -18,7 +18,7 @@
 
 .qmd-figure[data-qmd-align="left"] { margin-inline: 0 auto; }
 .qmd-figure[data-qmd-align="right"] { margin-inline: auto 0; }
-.qmd-figure figcaption {
+.qmd-figure figcaption, .qmd-editor-caption {
   display: block;
   margin-block-start: .35em;
   color: var(--text-muted);
@@ -28,6 +28,8 @@
 
 .qmd-figure figcaption p { margin: 0; }
 .qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
+.qmd-editor-figure .image-embed { width: var(--qmd-width, auto); max-width: 100%; }
+.qmd-editor-figure .image-embed img { max-width: 100%; }
 .qmd-reference { color: var(--link-color); text-decoration: var(--link-decoration); cursor: pointer; }
 .qmd-underline { text-decoration: underline; }
 .qmd-smallcaps { font-variant: small-caps; }
@@ -56,3 +58,14 @@
 .qmd-new-note { display: grid; gap: var(--size-4-3); }
 .qmd-new-note input { display: block; width: 100%; margin-block-start: .4em; }
 .qmd-new-note button { justify-self: end; }
+.cm-line.qmd-editor-block { border-inline-start: 3px solid var(--interactive-accent); padding-inline-start: .7em; }
+.cm-line.qmd-editor-callout-warning, .cm-line.qmd-editor-callout-caution { border-color: var(--color-orange); }
+.cm-line.qmd-editor-callout-tip { border-color: var(--color-green); }
+.cm-line.qmd-editor-callout-important { border-color: var(--color-purple); }
+.qmd-editor-title { font-weight: var(--font-semibold); color: var(--text-accent); }
+.cm-line .qmd-token:is(.comment, .prolog) { color: var(--code-comment); }
+.cm-line .qmd-token:is(.keyword, .operator) { color: var(--code-keyword); }
+.cm-line .qmd-token:is(.string, .char) { color: var(--code-string); }
+.cm-line .qmd-token:is(.number, .boolean, .constant) { color: var(--code-value); }
+.cm-line .qmd-token:is(.function, .builtin) { color: var(--code-function); }
+.cm-line .qmd-token.punctuation { color: var(--code-punctuation); }
