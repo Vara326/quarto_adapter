@@ -1,5 +1,7 @@
 # Quarto Adapter
 
+**简体中文** · [English](README.en.md)
+
 Quarto Adapter 让你直接在 Obsidian 里编辑和阅读 Quarto 文档（`.qmd`）。你可以用 Obsidian 整理笔记、查找引用，也可以随时用 Quarto 预览或导出同一份文档。
 
 ## 安装
