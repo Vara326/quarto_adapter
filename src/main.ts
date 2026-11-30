@@ -2,6 +2,7 @@ import { Plugin } from 'obsidian'
 import { NoteIndex } from './indexing'
 import { adaptNativeViews } from './native-views'
 import { Navigation } from './navigation'
+import { adaptReading } from './reading'
 import { registerNewNote } from './create-note'
 
 export default class QuartoAdapter extends Plugin {
@@ -16,5 +17,6 @@ export default class QuartoAdapter extends Plugin {
     adaptNativeViews(this)
     const navigation = new Navigation(this, index)
     navigation.start()
+    adaptReading(this, navigation)
   }
 }

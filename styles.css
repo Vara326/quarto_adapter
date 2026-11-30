@@ -1,3 +1,58 @@
+
+.qmd-figure {
+  max-width: 100%;
+  margin: 1em auto;
+}
+
+.qmd-figure img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+.qmd-figure:not([style*="width"]) img {
+  width: auto;
+}
+
+.qmd-figure[data-qmd-align="left"] { margin-inline: 0 auto; }
+.qmd-figure[data-qmd-align="right"] { margin-inline: auto 0; }
+.qmd-figure figcaption {
+  display: block;
+  margin-block-start: .35em;
+  color: var(--text-muted);
+  font-size: var(--font-small);
+  text-align: center;
+}
+
+.qmd-figure figcaption p { margin: 0; }
+.qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
+.qmd-reference { color: var(--link-color); text-decoration: var(--link-decoration); cursor: pointer; }
+.qmd-underline { text-decoration: underline; }
+.qmd-smallcaps { font-variant: small-caps; }
+.qmd-strikeout { text-decoration: line-through; }
+.qmd-mark { background: var(--text-highlight-bg); }
+.qmd-sup, .qmd-sub { font-size: .78em; }
+.qmd-sup { vertical-align: super; }
+.qmd-sub { vertical-align: sub; }
+.qmd-no-icon > .callout-title > .callout-icon { display: none; }
+.qmd-simple { background: transparent; border-inline-start: 3px solid rgb(var(--callout-color)); }
+.qmd-minimal { background: transparent; }
+.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+:is(.qmd-block-div, .qmd-block-column, .qmd-block-columns, .qmd-block-panel-tabset) > .callout-title { display: none; }
+.qmd-block-columns > .callout-content { display: flex; flex-wrap: wrap; gap: var(--size-4-3); align-items: flex-start; }
+.qmd-block-column { flex: 1 1 0; min-width: 0; margin-block: 0; }
+.qmd-block-column[style*="width"] { flex: 0 1 auto; }
+.qmd-tabs { display: flex; gap: .35em; flex-wrap: wrap; border-bottom: 1px solid var(--background-modifier-border); }
+.qmd-tabs button { box-shadow: none; border-radius: 0; background: transparent; color: var(--text-muted); }
+.qmd-tabs button[aria-selected="true"] { color: var(--text-normal); border-bottom: 2px solid var(--interactive-accent); }
+.qmd-tab-panel[hidden] { display: none; }
 .qmd-new-note { display: grid; gap: var(--size-4-3); }
 .qmd-new-note input { display: block; width: 100%; margin-block-start: .4em; }
 .qmd-new-note button { justify-self: end; }
