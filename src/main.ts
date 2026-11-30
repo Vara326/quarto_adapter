@@ -1,0 +1,12 @@
+import { Plugin } from 'obsidian'
+import { registerNewNote } from './create-note'
+
+export default class QuartoAdapter extends Plugin {
+  onload() {
+    const registry = (this.app as unknown as { viewRegistry?: { getTypeByExtension?(ext: string): string | undefined } }).viewRegistry
+    const registered = registry?.getTypeByExtension?.('qmd')
+    if (registered && registered !== 'markdown') throw new Error('另一个插件已为 .qmd 注册专用视图。')
+    if (!registered) this.registerExtensions(['qmd'], 'markdown')
+    registerNewNote(this)
+  }
+}

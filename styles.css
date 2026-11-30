@@ -1,0 +1,3 @@
+.qmd-new-note { display: grid; gap: var(--size-4-3); }
+.qmd-new-note input { display: block; width: 100%; margin-block-start: .4em; }
+.qmd-new-note button { justify-self: end; }
