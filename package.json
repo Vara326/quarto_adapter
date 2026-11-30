@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:obsidian": "node tests/obsidian.mjs"
   },
   "devDependencies": {
     "@codemirror/state": "^6.7.6",

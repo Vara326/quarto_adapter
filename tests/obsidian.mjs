@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+
+const vault = resolve(process.argv[2] ?? '.local/QuartoAdapterQA')
+const scope = 'qa-' + Date.now().toString(36)
+const cli = (...args) => execFileSync(process.platform === 'win32' ? 'Obsidian.com' : 'obsidian',
+  ['vault=' + basename(vault), ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true }).trim()
+assert.equal(resolve(cli('vault', 'info=path')), vault)
+cli('dev:debug', 'on')
+cli('dev:errors', 'clear')
+const evaluate = (fn, ...args) => {
+  const result = cli('eval', 'code=(async()=>JSON.stringify(await (' + fn.toString() + ')(...' + JSON.stringify(args) + ')))()')
+  if (!result.startsWith('=> ')) throw new Error(result)
+  return JSON.parse(result.slice(3))
+}
+const until = async (label, fn, ...args) => {
+  for (let i = 0; i < 60; i++) {
+    const result = evaluate(fn, ...args)
+    if (result) return result
+    await wait(100)
+  }
+  throw new Error(label)
+}
+const setMode = (file, mode, source = false) => evaluate(async (file, mode, source) => {
+  const leaf = app.workspace.getLeaf(false)
+  await leaf.openFile(app.vault.getFileByPath(file))
+  await leaf.setViewState({ type: 'markdown', state: { file, mode, source }, active: true })
+  return leaf.view.getViewType()
+}, file, mode, source)
+const readerReady = async path => until('阅读视图未绘制完成', path => {
+  const view = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)?.view
+  if (!view || view.getMode() !== 'preview') return false
+  const r = view.previewMode.renderer
+  r.onRender()
+  return r.lastText === r.text && r.sections.length > 2 && r.sections.every(section => section.rendered)
+}, path)
+const study = scope + '/Study.qmd', target = scope + '/Target.md', other = scope + '/Other.qmd'
+const original = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8').replace(/\r\n/g, '\n') +
+  '\n[其他章节](Other.qmd#sec-other)，见 @sec-other。\n\n' +
+  '::: {.panel-tabset}\n## 摘要\nA pane\n## 数据\nB pane\n:::\n\n' +
+  ':::: {.columns}\n::: {.column width="45%"}\n左栏\n:::\n::: {.column width="50%"}\n右栏\n:::\n::::\n\n' +
+  '| n |\n|---|\n| 2 |\n\n: 样本量 {#tbl-n}\n\n[术语]{.underline} H~2~O\n\n' +
+  '::: {.callout-tip}\n- [ ] 编辑这个任务\n:::\n\n```{query}\npath:should-stay-code\n```\n'
+const textToken = 'unique' + scope.slice(3)
+const otherId = 'sec-other-' + scope
+const content = original.replace('QuartoNeedle', textToken).replace('[[Target]]', '[[./Target]]').replaceAll('sec-other', otherId)
+assert.equal(evaluate(async (scope, content, otherId) => {
+  await app.vault.createFolder(scope)
+  await app.vault.create(scope + '/Target.md', '[[./Study]]\n\n[普通笔记]{.underline}\n\n![[./Other.qmd]]')
+  await app.vault.create(scope + '/Other.qmd', '# 开始\n\n正文\n\n## 另一节 {#' + otherId + '}\n\n另一段')
+  await app.vault.create(scope + '/diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="teal"/></svg>')
+  await app.vault.create(scope + '/Study.qmd', content)
+  return true
+}, scope, content, otherId), true)
+await until('原生双向链接索引未就绪', (study, target) =>
+  app.metadataCache.resolvedLinks[study]?.[target] === 1 && app.metadataCache.resolvedLinks[target]?.[study] === 1, study, target)
+assert.deepEqual(JSON.parse(cli('search', 'query=' + textToken, 'path=' + scope, 'format=json')), [study])
+assert.equal(JSON.parse(cli('search:context', 'query=' + textToken, 'path=' + scope, 'format=json'))[0].matches[0].line, 7)
+assert.deepEqual(JSON.parse(cli('outline', 'path=' + study, 'format=json'))[0], { level: 1, heading: '方法', line: 5 })
+assert.equal(evaluate(study => app.vault.getFileByPath(study).extension, study), 'qmd')
+setMode(study, 'source')
+await until('实时预览没有代码颜色或图片标题', () => {
+  const el = app.workspace.activeLeaf.view.contentEl
+  return !!el.querySelector('.qmd-token.number') && el.querySelectorAll('.qmd-editor-caption').length === 1 && !!el.querySelector('.math:not(.math-block) mjx-math')
+})
+assert.equal(evaluate(() => {
+  const view = app.workspace.activeLeaf.view
+  view.editor.setCursor({ line: 4, ch: 3 })
+  return view.contentEl.querySelector('.cm-active.cm-line')?.textContent.includes('{#sec-methods}') ??
+    view.contentEl.querySelector('.cm-content').textContent.includes('{#sec-methods}')
+}), true)
+setMode(study, 'source', true)
+assert.equal(evaluate(() => !app.workspace.activeLeaf.view.contentEl.querySelector('.cm-content .qmd-reference')), true)
+setMode(study, 'preview')
+await readerReady(study)
+assert.deepEqual(evaluate(async () => {
+  const view = app.workspace.activeLeaf.view, sections = view.previewMode.renderer.sections
+  const all = selector => sections.flatMap(s => Array.from(s.el.querySelectorAll(selector)))
+  const callout = all('.qmd-block-callout-note')[0]
+  callout.querySelector('.callout-title').click()
+  for (let i = 0; i < 30 && callout.classList.contains('is-collapsed'); i++) await new Promise(r => setTimeout(r, 20))
+  const tabs = all('.qmd-tabs button')
+  tabs[1].click()
+  return [callout.classList.contains('is-collapsed'), all('figure figcaption')[0].textContent.trim(),
+    all('figure')[0].style.width, all('.math-block mjx-math')[0].getAttribute('data-latex').trim(),
+    all('code[data-language=r] .token.number').length, all('code[data-language=query]')[0].textContent.trim(),
+    tabs[1].getAttribute('aria-selected'), all('.qmd-block-column').length, all('.qmd-table-caption')[0].textContent,
+    all('strong').length > 0, all('em').length > 0, all('mark').length > 0, all('.qmd-underline')[0].textContent, all('sub')[0].textContent]
+}), [false, '样本分布', '40%', 'y = x^2', 2, 'path:should-stay-code', 'true', 2, '样本量', true, true, true, '术语', '2'])
+assert.equal(evaluate(async () => {
+  const view = app.workspace.activeLeaf.view
+  await view.save()
+  return app.vault.read(view.file)
+}), content)
+evaluate(async (study, content) => {
+  await app.vault.modify(app.vault.getFileByPath(study), content.replace('width=40%', 'width=57%'))
+  return true
+}, study, content)
+await until('外部修改图片宽度后阅读视图未刷新', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  r.onRender()
+  return r.sizerEl.querySelector('figure')?.style.width === '57%'
+})
+evaluate(async (study, content) => { await app.vault.modify(app.vault.getFileByPath(study), content); return true }, study, content)
+await until('图片未按原稿恢复', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  r.onRender()
+  return r.sizerEl.querySelector('figure')?.style.width === '40%'
+})
+evaluate(otherId => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  sections.flatMap(s => Array.from(s.el.querySelectorAll('a[data-qmd-ref="' + otherId + '"]')))[0].click()
+  return true
+}, otherId)
+await until('跨文档引用未跳转', path => app.workspace.getActiveFile()?.path === path, other)
+setMode(study, 'source')
+evaluate(async (study, otherId) => { await app.workspace.openLinkText('./Other.qmd#' + otherId, study, false); return true }, study, otherId)
+assert.equal(evaluate(() => app.workspace.activeLeaf.view.editor.getCursor().line), 4)
+setMode(study, 'source')
+evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('outline')[0]); return true })
+await until('原生大纲缺少章节', () => {
+  const outline = app.workspace.getLeavesOfType('outline')[0]?.view
+  return outline?.getHeadings?.().some(h => h.heading === '方法') ?? false
+})
+cli('search:open', 'query=' + textToken)
+await until('原生搜索没有正文摘要', (study, token) => {
+  const view = app.workspace.getLeavesOfType('search')[0].view
+  return view.dom.resultDomLookup.has(app.vault.getFileByPath(study)) && view.containerEl.textContent.includes(token)
+}, study, textToken)
+setMode(target, 'preview')
+await readerReady(target)
+await until('QMD 嵌入没有渲染为 Markdown', () => {
+  const p = app.workspace.activeLeaf.view.previewMode, r = p.renderer
+  r.onRender()
+  for (const child of p._children) child.previewMode?.renderer.onRender()
+  return r.sections.some(s => s.el.querySelector('.markdown-embed')?.textContent.includes('另一段'))
+})
+assert.equal(evaluate(() => {
+  const view = app.workspace.activeLeaf.view
+  return view.previewMode.renderer.sections.some(s => s.el.textContent.includes('[普通笔记]{.underline}')) &&
+    !view.contentEl.querySelector('.qmd-underline')
+}), true)
+evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('backlink')[0]); return true })
+await until('原生反向链接侧栏没有 QMD 上下文', (target, study) => {
+  const b = app.workspace.getLeavesOfType('backlink')[0]?.view.backlink
+  if (!b) return false
+  if (b.backlinkCollapsed) b.setBacklinkCollapsed(false)
+  if (b.file?.path !== target) return false
+  return b.backlinkDom.resultDomLookup.has(app.vault.getFileByPath(study))
+}, target, study)
+setMode(study, 'preview')
+await readerReady(study)
+evaluate(() => {
+  const view = app.workspace.activeLeaf.view
+  const r = view.previewMode.renderer
+  const s = r.sections.find(s => s.el.querySelector('.task-list-item-checkbox'))
+  r.previewEl.scrollTop = r.getSectionTop(s)
+  r.onRender()
+  s.el.querySelector('.task-list-item-checkbox').click()
+  return true
+})
+await until('阅读视图的任务写回改变了其他源码', async (study, expected) => (await app.vault.read(app.vault.getFileByPath(study))) === expected,
+  study, content.replace('- [ ] 编辑这个任务', '- [x] 编辑这个任务'))
+setMode(study, 'source')
+const temporary = scope + '/Transient.qmd'
+await evaluate(async path => {
+  const file = await app.vault.create(path, '# 过渡 {#sec-old}')
+  await app.vault.modify(file, '# 临时 {#sec-middle}')
+  await app.vault.modify(file, '# 最终 {#sec-new}\n\n[[./Study.qmd]]')
+  return true
+}, temporary)
+await until('快速保存后索引未指向最后一次修改', path => app.metadataCache.getCache(path)?.headings?.[0]?.heading === '最终', temporary)
+await evaluate(async path => { await app.vault.trash(app.vault.getFileByPath(path), false); return true }, temporary)
+await until('文件移走后仍有索引', path => !app.metadataCache.getCache(path) && !app.metadataCache.resolvedLinks[path], temporary)
+evaluate(async (scope, target) => {
+  const file = app.vault.getFileByPath(target)
+  await app.fileManager.renameFile(file, scope + '/Renamed.md')
+  return true
+}, scope, target)
+await until('重命名后原生链接没有同步', async study => /\[\[[^\]]*Renamed/.test(await app.vault.read(app.vault.getFileByPath(study))), study)
+const large = scope + '/Large.qmd'
+const perf = evaluate(async large => {
+  const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。\n').join('\n')
+  const start = performance.now()
+  const file = await app.vault.create(large, source)
+  while (app.metadataCache.getFileCache(file)?.headings?.length !== 1500) {
+    if (performance.now() - start > 15000) throw Error('索引超时')
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  return { lines: source.split('\n').length, bytes: new TextEncoder().encode(source).byteLength, indexMs: Math.round(performance.now() - start) }
+}, large)
+setMode(large, 'preview')
+await until('长文没有通过后台解析器完成分页', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  r.onRender()
+  return r.lastText === r.text && r.sections.length >= 3000 &&
+    r.sections.some(s => s.start.line === 5996 && s.html.includes('data-qmd-attrs')) &&
+    !!r.sizerEl.querySelector('[data-qmd-id="sec-item-0"]')
+})
+setMode(large, 'source')
+perf.editMs = evaluate(() => {
+  const editor = app.workspace.activeLeaf.view.editor
+  const end = editor.lastLine(), start = performance.now()
+  editor.replaceRange('末尾新增', { line: end, ch: 0 })
+  return Math.round((performance.now() - start) * 10) / 10
+})
+setMode(study, 'source')
+cli('plugin:reload', 'id=quarto-adapter')
+await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
+assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
+assert.equal(cli('dev:errors'), 'No errors captured.')
+console.log('已验证原生编辑、源码往返、阅读模式、跳转、搜索、反向链接、大纲、重命名和热重载。', perf)
+await evaluate(async scope => {
+  const folder = app.vault.getFolderByPath(scope)
+  if (folder?.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')
+  await app.vault.trash(folder, false)
+  return true
+}, scope)
