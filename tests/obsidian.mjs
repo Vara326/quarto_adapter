@@ -51,10 +51,32 @@ assert.equal(evaluate(async (scope, content, otherId) => {
   await app.vault.createFolder(scope)
   await app.vault.create(scope + '/Target.md', '[[./Study]]\n\n[普通笔记]{.underline}\n\n![[./Other.qmd]]')
   await app.vault.create(scope + '/Other.qmd', '# 开始\n\n正文\n\n## 另一节 {#' + otherId + '}\n\n另一段')
+  await app.vault.create(scope + '/Analysis.Rmd', '# 分析')
+  await app.vault.create(scope + '/Legacy.rmarkdown', '# 旧稿')
   await app.vault.create(scope + '/diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="teal"/></svg>')
   await app.vault.create(scope + '/Study.qmd', content)
   return true
 }, scope, content, otherId), true)
+evaluate(async study => {
+  const leaf = app.workspace.getLeavesOfType('file-explorer')[0]
+  await app.workspace.revealLeaf(leaf)
+  await leaf.view.revealInFolder(app.vault.getFileByPath(study))
+  return true
+}, study)
+const fileTags = await until('文件列表未显示测试文件', scope => {
+  const names = ['Study.qmd', 'Analysis.Rmd', 'Legacy.rmarkdown', 'Target.md', 'diagram.svg']
+  const rows = names.map(name => document.querySelector('.nav-files-container .nav-file-title[data-path="' + scope + '/' + name + '"]'))
+  if (!rows.every(row => row?.getBoundingClientRect().height)) return false
+  return rows.map(row => {
+    const tag = row.querySelector('.nav-file-tag')
+    if (!tag?.checkVisibility()) return []
+    const label = getComputedStyle(tag, '::after')
+    return [tag.checkVisibility({ visibilityProperty: true }) && tag.textContent,
+      label.content === '"Quarto"' && label.visibility === 'visible' && 'Quarto'].filter(Boolean)
+  })
+}, scope)
+assert.deepEqual(fileTags.slice(0, 3), [['Quarto'], ['Quarto'], ['Quarto']])
+assert.ok(fileTags.slice(3).every(tags => !tags.includes('Quarto')))
 await until('原生双向链接索引未就绪', (study, target) =>
   app.metadataCache.resolvedLinks[study]?.[target] === 1 && app.metadataCache.resolvedLinks[target]?.[study] === 1, study, target)
 assert.deepEqual(JSON.parse(cli('search', 'query=' + textToken, 'path=' + scope, 'format=json')), [study])
@@ -235,7 +257,7 @@ cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
 assert.equal(cli('dev:errors'), 'No errors captured.')
-console.log('已验证原生编辑、源码往返、阅读模式、跳转、搜索、反向链接、大纲、重命名和热重载。', perf)
+console.log('已验证文件标签、原生编辑、源码往返、阅读模式、跳转、搜索、反向链接、大纲、重命名和热重载。', perf)
 await evaluate(async scope => {
   const folder = app.vault.getFolderByPath(scope)
   if (folder?.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')

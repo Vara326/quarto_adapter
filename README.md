@@ -2,6 +2,8 @@
 
 在 Obsidian 的文件列表中打开 `.qmd`，可以直接写作、切换实时预览和阅读视图。公式、粗斜体、高亮、任务列表、表格和内部链接沿用原生 Markdown 编辑器。保存的文件仍是 Quarto 源稿。
 
+文件列表会在 `.qmd` 和 R Markdown 文件（`.Rmd`、`.rmarkdown`）右侧显示 `Quarto`，沿用 Obsidian 的扩展名标记样式。R Markdown 文件已有专用视图时沿用该视图，否则用原生 Markdown 编辑器打开。
+
 ## 安装
 
 将安装包中的 `quarto-adapter` 文件夹放入笔记库的 `.obsidian/plugins/`，使 `main.js`、`manifest.json` 和 `styles.css` 位于 `.obsidian/plugins/quarto-adapter/` 下。在 Obsidian 的「设置 → 第三方插件」中重新加载插件列表，启用 **Quarto Adapter**。最低 Obsidian 版本见 `manifest.json`。
@@ -42,6 +44,6 @@ npm test
 npm run build
 ```
 
-宿主测试使用 Obsidian CLI。将构建产物装入一个已经打开的独立测试库，并启用原生搜索、大纲和反向链接后，执行 `npm run test:obsidian -- "测试库的完整路径"`。测试会在该库中新建样本，检查界面、源码写回、链接更新和长文档，然后重载插件。
+宿主测试使用 Obsidian CLI。将构建产物装入一个已经打开的独立测试库，并启用文件列表、搜索、大纲和反向链接后，执行 `npm run test:obsidian -- "测试库的完整路径"`。测试会在该库中新建样本，检查界面、源码写回、链接更新和长文档，然后重载插件。
 
 插件复用 Obsidian 的 Markdown 索引工作线程。阅读视图分页、搜索和反向链接的部分接口属于宿主内部实现，升级 Obsidian 后可用宿主测试验证兼容性。

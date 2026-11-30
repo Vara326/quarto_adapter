@@ -1,3 +1,15 @@
+:where(.nav-files-container .nav-file-title:is([data-path$=".qmd" i], [data-path$=".rmd" i], [data-path$=".rmarkdown" i]) > .nav-file-tag) {
+  display: inline-grid;
+  grid-template-columns: 0 max-content;
+  visibility: hidden;
+
+  &::after {
+    content: "Quarto";
+    grid-column: 2;
+    visibility: visible;
+    text-transform: none;
+  }
+}
 
 .qmd-figure {
   max-width: 100%;

@@ -11,7 +11,8 @@ export default class QuartoAdapter extends Plugin {
     const registry = (this.app as unknown as { viewRegistry?: { getTypeByExtension?(ext: string): string | undefined } }).viewRegistry
     const registered = registry?.getTypeByExtension?.('qmd')
     if (registered && registered !== 'markdown') throw new Error('另一个插件已为 .qmd 注册专用视图。')
-    if (!registered) this.registerExtensions(['qmd'], 'markdown')
+    const extensions = ['qmd', 'rmd', 'rmarkdown'].filter(ext => !registry?.getTypeByExtension?.(ext))
+    if (extensions.length) this.registerExtensions(extensions, 'markdown')
     registerNewNote(this)
     const index = new NoteIndex(this)
     index.start()
