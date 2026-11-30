@@ -1,4 +1,6 @@
 import { Plugin } from 'obsidian'
+import { NoteIndex } from './indexing'
+import { adaptNativeViews } from './native-views'
 import { registerNewNote } from './create-note'
 
 export default class QuartoAdapter extends Plugin {
@@ -8,5 +10,8 @@ export default class QuartoAdapter extends Plugin {
     if (registered && registered !== 'markdown') throw new Error('另一个插件已为 .qmd 注册专用视图。')
     if (!registered) this.registerExtensions(['qmd'], 'markdown')
     registerNewNote(this)
+    const index = new NoteIndex(this)
+    index.start()
+    adaptNativeViews(this)
   }
 }
