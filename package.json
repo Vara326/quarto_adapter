@@ -10,6 +10,7 @@
     "test:obsidian": "node tests/obsidian.mjs"
   },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.13",
     "esbuild": "^0.28.2",
@@ -18,7 +19,10 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@lezer/common": "^1.5.7",
+    "@lezer/markdown": "^1.8.3",
     "@viz-js/viz": "^3.31.0",
+    "diff": "^9.0.0",
     "monkey-around": "^3.0.0",
     "yaml": "^2.9.1"
   }

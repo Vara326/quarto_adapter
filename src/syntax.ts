@@ -31,6 +31,7 @@ export interface CodeCell {
 }
 
 export interface QuartoDocument {
+  unfinished: boolean
   lines: string[]
   metadata: Metadata
   defaults: Metadata
@@ -149,15 +150,25 @@ function imageCaption(line: string) {
 }
 
 export function parseDocument(source: string, project?: ProjectContext, path = ''): QuartoDocument {
+  return scanDocument(source, true, project, path)
+}
+
+export function formattingStructure(source: string): {
+  unfinished: boolean, literals: Set<number>, divs: ReadonlyMap<number, Pick<DivBlock, 'start' | 'end'>>
+} {
+  return scanDocument(source, false)
+}
+
+function scanDocument(source: string, indexContent: boolean, project?: ProjectContext, path = ''): QuartoDocument {
   const lines = source.split(/\r\n?|\n/)
   const front = lines[0]?.replace(/^\uFEFF/, '').trimEnd() === '---' ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line)) : -1
-  const local = front >= 0 ? readYaml(lines.slice(1, front).join('\n')) : {}
+  const local = indexContent && front >= 0 ? readYaml(lines.slice(1, front).join('\n')) : {}
   const metadata = project ? mergeMetadata(project.metadata, local) : local
   const html = mergeMetadata(mapping(mapping(project?.metadata.format).html), mapping(mapping(local.format).html))
   const defaults = { ...metadata, ...html }
   const custom = mapping(metadata.crossref).custom
   const doc: QuartoDocument = {
-    lines, metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
+    unfinished: false, lines, metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
     bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
     crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
     targets: new Map(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
@@ -279,7 +290,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
         const block = pending.pop()
         if (block) {
           block.end = i
-          block.caption = floatCaption(block, lines, doc)
+          if (indexContent) block.caption = floatCaption(block, lines, doc)
           doc.divs.set(block.start, block)
           const parent = pending[pending.length - 1]
           if (parent) parent.children.push(block)
@@ -297,6 +308,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
       }
       continue
     }
+    if (!indexContent && !/^ {0,3}\$\$/.test(text)) continue
     const parts = /[\])`]\{/.test(text) ? inlineParts(text, doc.targets, doc.crossrefKinds) : []
     const last = parts[parts.length - 1]
     const trailingInline = last?.attributes && last.to === text.trimEnd().length
@@ -358,6 +370,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
     }
   }
   finishOptions()
+  doc.unfinished = !!(code || pending.length || math >= 0 || rawEnd || (front < 0 && /^\uFEFF?---[ \t]*$/.test(lines[0])))
   for (const cell of doc.cells.values()) {
     bookmark(cell.options.label, cell.start, cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? cell.language)
   }
