@@ -53,8 +53,8 @@ Quarto Adapter 是一个 Obsidian 插件，它允许你直接在 Obsidian 中创
 
 要求 Obsidian 版本为 1.15.1 或更高。
 
-1. 前往 [Releases](https://github.com/Vara326/quarto_adapter/releases) 页面，下载最新版本的 `quarto-adapter.zip`。
-2. 解压安装包，将 `quarto-adapter` 文件夹放入笔记库的 `.obsidian/plugins/` 目录。
+1. 前往 [Releases](https://github.com/Vara326/quarto_adapter/releases) 页面，下载同一版本的 `main.js`、`manifest.json` 和 `styles.css`。
+2. 将这三个文件放入笔记库的 `.obsidian/plugins/quarto-adapter/` 文件夹。如果文件夹不存在，先创建它。
 3. 打开 Obsidian，进入「设置 → 第三方插件」。
 4. 刷新插件列表，启用 Quarto Adapter。
 

@@ -1,0 +1,42 @@
+name: Build release assets
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check release version
+        run: node -e "for (const file of ['manifest.json', 'package.json']) if (require('./' + file).version !== process.env.GITHUB_REF_NAME) throw new Error('Release tag does not match ' + file)"
+      - run: npm ci --registry=https://registry.npmjs.org --replace-registry-host=always
+      - run: npm test
+      - run: npm run build
+      - name: Attest the plugin files
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/quarto-adapter/main.js
+            dist/quarto-adapter/manifest.json
+            dist/quarto-adapter/styles.css
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quarto-adapter
+          path: |
+            dist/quarto-adapter/main.js
+            dist/quarto-adapter/manifest.json
+            dist/quarto-adapter/styles.css
+          if-no-files-found: error
