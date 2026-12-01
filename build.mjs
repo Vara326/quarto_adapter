@@ -21,4 +21,4 @@ const assets = ['manifest.json', 'styles.css', ...licenseFiles]
 await Promise.all(assets.map(file => copyFile(file, `${output}/${file}`)))
 const entries = await Promise.all([...assets, 'main.js'].map(async file =>
   [`quarto-adapter/${file}`, await readFile(`${output}/${file}`)]))
-await writeFile('dist/quarto-adapter.zip', zipSync(Object.fromEntries(entries), { level: 9 }))
+await writeFile('dist/quarto-adapter.zip', zipSync(Object.fromEntries(entries), { level: 9, mtime: new Date(1980, 0, 1) }))
