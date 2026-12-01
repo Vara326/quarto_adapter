@@ -70,19 +70,19 @@
 .qmd-lightbox-controls { display: flex; gap: var(--size-4-2); justify-content: center; }
 .qmd-code-wrap, .qmd-code-wrap > code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .qmd-line-number::before { content: attr(data-line); display: inline-block; min-width: 3ch; margin-inline-end: 1em; text-align: end; color: var(--text-faint); user-select: none; }
-@media print { .qmd-pagebreak { break-after: page; border: 0; font-size: 0; } }
+@media print { .qmd-pagebreak { page-break-after: always; border: 0; font-size: 0; } }
 .qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
 .qmd-editor-figure .image-embed { width: var(--qmd-width, auto); max-width: 100%; }
 .qmd-editor-figure .image-embed img { max-width: 100%; }
 a.qmd-reference {
   color: var(--link-color);
-  text-decoration: underline dotted 1px;
-  text-underline-offset: .2em;
+  text-decoration: none;
+  border-bottom: 1px dotted currentColor;
   cursor: pointer;
 }
 a.qmd-reference:is(:hover, :focus-visible) {
   color: var(--link-color-hover);
-  text-decoration-style: solid;
+  border-bottom-style: solid;
 }
 .qmd-underline { text-decoration: underline; }
 .qmd-smallcaps { font-variant: small-caps; }
@@ -131,8 +131,7 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .qmd-editor .qmd-syntax-reference,
 .qmd-editor a.qmd-reference { color: var(--color-blue); }
 .qmd-editor .qmd-syntax-reference {
-  text-decoration: underline dotted;
-  text-underline-offset: .18em;
+  border-bottom: 1px dotted currentColor;
 }
 .qmd-editor .qmd-syntax-citation,
 .qmd-editor .qmd-syntax-footnote { color: var(--color-purple); }
@@ -147,7 +146,7 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .qmd-editor .qmd-syntax-value { color: var(--code-value); }
 .qmd-editor .qmd-syntax-comment { color: var(--text-muted); font-style: italic; }
 .qmd-editor .qmd-syntax-script,
-.qmd-editor .qmd-syntax-expression { text-decoration: underline dotted var(--text-muted); text-underline-offset: .2em; }
+.qmd-editor .qmd-syntax-expression { border-bottom: 1px dotted var(--text-muted); }
 .qmd-editor .qmd-syntax-caption,
 .qmd-editor .cm-line.qmd-source-caption { font-style: italic; color: var(--text-muted); }
 .qmd-editor .qmd-syntax-annotation {

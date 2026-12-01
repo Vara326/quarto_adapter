@@ -148,7 +148,8 @@ await until('源码模式的标签、引文、结构标记或代码单元高亮�
   const guide = el.querySelector('.qmd-source-block'), equation = el.querySelector('.HyperMD-math')
   const annotation = el.querySelector('.qmd-syntax-annotation')
   return ref && cite && getComputedStyle(ref).color !== getComputedStyle(cite).color &&
-    getComputedStyle(ref).textDecorationStyle === 'dotted' && guide && parseFloat(getComputedStyle(guide).borderInlineStartWidth) > 0 &&
+    getComputedStyle(ref).borderBottomStyle === 'dotted' && parseFloat(getComputedStyle(ref).borderBottomWidth) > 0 &&
+    guide && parseFloat(getComputedStyle(guide).borderInlineStartWidth) > 0 &&
     equation && getComputedStyle(equation).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
     annotation?.textContent === '<1>' && getComputedStyle(annotation).outlineStyle === 'solid' &&
     has('id', '#sec-methods') && has('id', '#eq-result') && has('class', '.callout-tip') && has('property', 'collapse') &&
@@ -428,6 +429,16 @@ const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join
 const formatSource = [messyHeading, '', cell, '', '[[Target|别名]]', ''].join('\n')
 evaluate(async (path, text) => { await app.vault.create(path, text); return true }, formatFile, formatSource)
 setMode(formatFile, 'source', true)
+assert.deepEqual(evaluate(() => {
+  app.setting.open()
+  try {
+    const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
+    return tab.settingItems.filter(item =>
+      app.setting.searchIndex.search(item.name).some(group => group.tab === tab &&
+        group.results.some(result => result.entry.definition.control?.key === item.control.key))
+    ).map(item => item.control.key).sort()
+  } finally { app.setting.close() }
+}), ['onSave', 'onType'])
 const toggles = (values = []) => evaluate(async values => {
   app.setting.open()
   app.setting.openTabById('quarto-adapter')

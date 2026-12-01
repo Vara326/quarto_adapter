@@ -2,10 +2,11 @@ import { isolateHistory } from '@codemirror/commands'
 import { Transaction, type Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { around } from 'monkey-around'
-import { editorInfoField, getLanguage, MarkdownView, Notice, Plugin, PluginSettingTab, Setting } from 'obsidian'
+import { editorInfoField, getLanguage, MarkdownView, Notice, Plugin, PluginSettingTab, type SettingDefinitionItem } from 'obsidian'
 import { FormatClient } from './format-client'
 import type { FormatEdit } from './format-content'
 import { isQmd } from './indexing'
+import { mapping } from './metadata'
 
 const chinese = () => /^zh(?:[-_]|$)/i.test(getLanguage() || navigator.language)
 const label = (en: string, zh: string) => chinese() ? zh : en
@@ -13,23 +14,34 @@ interface Preferences { onSave: boolean, onType: boolean }
 
 class FormatSettings extends PluginSettingTab {
   constructor(plugin: Plugin, private prefs: Preferences, private persist: () => Promise<void>) { super(plugin.app, plugin) }
-  display() {
-    this.containerEl.empty()
-    const toggle = (key: keyof Preferences, name: string, desc: string) =>
-      new Setting(this.containerEl).setName(name).setDesc(desc).addToggle(control =>
-        control.setValue(this.prefs[key]).onChange(async value => { this.prefs[key] = value; await this.persist() }))
-    toggle('onSave', label('Format on save', '保存时格式化'),
-      label('Format the current Quarto note when Obsidian saves your edits.', 'Obsidian 保存编辑内容时，格式化当前 Quarto 笔记。'))
-    toggle('onType', label('Format while typing', '输入时格式化'),
-      label('Tidy a Quarto heading or block after a closing brace or Enter.', '输入右花括号或按回车后，整理刚写好的 Quarto 标题或围栏块。'))
+  getSettingDefinitions(): SettingDefinitionItem<keyof Preferences>[] {
+    return [
+      {
+        name: label('Format on save', '保存时格式化'),
+        desc: label('Format the current Quarto note when Obsidian saves your edits.', 'Obsidian 保存编辑内容时，格式化当前 Quarto 笔记。'),
+        control: { type: 'toggle', key: 'onSave', defaultValue: false }
+      },
+      {
+        name: label('Format while typing', '输入时格式化'),
+        desc: label('Tidy a Quarto heading or block after a closing brace or Enter.', '输入右花括号或按回车后，整理刚写好的 Quarto 标题或围栏块。'),
+        control: { type: 'toggle', key: 'onType', defaultValue: false }
+      }
+    ]
+  }
+  getControlValue(key: keyof Preferences) { return this.prefs[key] }
+  async setControlValue(key: keyof Preferences, value: unknown) {
+    if (typeof value !== 'boolean' || this.prefs[key] === value) return
+    this.prefs[key] = value
+    await this.persist()
   }
 }
 
 export async function registerFormatting(plugin: Plugin) {
-  const data = await plugin.loadData() ?? {}
-  const prefs: Preferences = { onSave: data.formatting?.onSave === true, onType: data.formatting?.onType === true }
+  const data = mapping(await plugin.loadData())
+  const formatting = mapping(data.formatting)
+  const prefs: Preferences = { onSave: formatting.onSave === true, onType: formatting.onType === true }
   plugin.addSettingTab(new FormatSettings(plugin, prefs, async () => {
-    await plugin.saveData({ ...data, formatting: { ...prefs } })
+    await plugin.saveData({ ...data, formatting: { ...formatting, ...prefs } })
   }))
   const client = new FormatClient()
   let active = true

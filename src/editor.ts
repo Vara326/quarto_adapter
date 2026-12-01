@@ -40,9 +40,7 @@ class Label extends WidgetType {
   eq(other: Label) { return this.text === other.text && this.className === other.className && this.follow === other.follow && this.target === other.target }
   toDOM(view: EditorView) {
     const follow = this.follow
-    const label = view.dom.ownerDocument.createElement(follow ? 'a' : 'span')
-    label.className = this.className
-    label.textContent = this.text
+    const label = (view.dom.ownerDocument.defaultView ?? window).createEl(follow ? 'a' : 'span', { cls: this.className, text: this.text })
     if (follow) {
       const id = this.target!
       label.setAttribute('href', this.className === 'qmd-resource' ? id : '#' + id)

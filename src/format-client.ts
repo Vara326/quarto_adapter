@@ -1,6 +1,7 @@
 import workerSource from 'quarto-format-worker'
 import type { FormatEdit, FormatScope } from './format-content'
 import type { TypedLine } from './format-typing'
+import type { FormatResponse } from './format-worker'
 
 export class FormatClient {
   private worker?: Worker
@@ -13,12 +14,12 @@ export class FormatClient {
       try { this.worker = new Worker(url) } finally { URL.revokeObjectURL(url) }
       this.worker.onerror = event => this.close(new Error(event.message))
       this.worker.onmessageerror = () => this.close(new Error('Unreadable formatter response'))
-      this.worker.onmessage = ({ data }) => {
+      this.worker.onmessage = ({ data }: MessageEvent<FormatResponse>) => {
         const job = this.pending.get(data.id)
         if (!job) return
         this.pending.delete(data.id)
         window.clearTimeout(job.timer)
-        if (data.error) job.reject(new Error(data.error))
+        if ('error' in data) job.reject(new Error(data.error))
         else job.resolve(data.edits)
       }
     }
@@ -27,7 +28,11 @@ export class FormatClient {
       const timer = window.setTimeout(() => this.close(new Error('Formatter did not respond')), 30000)
       this.pending.set(id, { resolve, reject, timer })
       try { this.worker!.postMessage({ id, source, scope }) }
-      catch (error) { window.clearTimeout(timer); this.pending.delete(id); reject(error) }
+      catch (error) {
+        window.clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
     })
   }
 

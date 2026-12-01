@@ -14,12 +14,10 @@ export function tableWidths(table: HTMLTableElement, value: unknown) {
   const widths: unknown = typeof value === 'string' ? value.replace(/^\[|\]$/g, '').split(',').map(Number) : value
   if (!isWidthList(widths) || widths.some(w => w < 0)) return
   table.querySelector(':scope > colgroup.qmd-colwidths')?.remove()
-  const group = table.ownerDocument.createElement('colgroup')
-  group.className = 'qmd-colwidths'
+  const group = table.createEl('colgroup', { cls: 'qmd-colwidths' })
   const total = widths.reduce((a, b) => a + b, 0)
   for (const width of widths) group.createEl('col').style.width = (100 * width / total) + '%'
-  table.tHead?.before(group)
-  if (!group.parentElement) table.insertBefore(group, table.tBodies[0] ?? null)
+  table.insertBefore(group, table.tHead ?? table.tBodies[0] ?? null)
   table.classList.add('qmd-table-widths')
 }
 
@@ -29,7 +27,7 @@ function listTable(content: HTMLElement, block: DivBlock) {
   const rows = Array.from(list.children, item => item.querySelector<HTMLElement>(':scope > ul'))
   if (!rows.length || rows.some(row => !row?.children.length)) return
   const { values } = block.attributes
-  const table = content.ownerDocument.createElement('table')
+  const table = (content.ownerDocument.defaultView ?? window).createEl('table')
   const headerRows = values['header-rows'] === '0' ? 0 : positiveInteger(values['header-rows']) ?? 1
   const headerCols = positiveInteger(values['header-cols']) ?? 0
   const head = headerRows ? table.createTHead() : undefined

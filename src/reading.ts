@@ -266,8 +266,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       const image = doc.images.get(line)
       const embed = marker.previousElementSibling as HTMLElement | null
       if (!image || !embed?.matches('img, .internal-embed, a')) continue
-      const figure = el.ownerDocument.createElement('figure')
-      figure.className = 'qmd-figure'
+      const figure = (el.ownerDocument.defaultView ?? window).createEl('figure', { cls: 'qmd-figure' })
       applyAttributes(figure, image.attributes)
       const height = dimension(image.attributes?.values.height)
       if (height) {

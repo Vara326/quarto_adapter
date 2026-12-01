@@ -12,25 +12,17 @@ async function colorCode(code: HTMLElement, cell: CodeCell, numbered: boolean) {
   const text = code.textContent ?? ''
   const grammar = text.length < 64000 ? grammarFor(prism, cell.language) : undefined
   if (!grammar && !numbered) return
-  const fragment = code.ownerDocument.createDocumentFragment()
+  const fragment = (code.ownerDocument.defaultView ?? window).createFragment()
   let offset = 0, line = cell.start + 1, lineStart = true
   for (const token of grammar ? prism.tokenize(text, grammar) : [text]) {
     const value = text.slice(offset, offset + token.length)
     for (const piece of numbered ? value.match(/[^\n]*\n|[^\n]+$/g) ?? [] : [value]) {
       if (numbered && lineStart) {
-        const number = code.ownerDocument.createElement('span')
-        number.className = 'qmd-line-number'
-        number.setAttribute('aria-hidden', 'true')
+        const number = fragment.createSpan({ cls: 'qmd-line-number', attr: { 'aria-hidden': 'true' } })
         number.dataset.line = line >= cell.bodyStart ? String(line - cell.bodyStart + 1) : ''
-        fragment.append(number)
       }
       if (typeof token === 'string') fragment.append(piece)
-      else {
-        const span = code.ownerDocument.createElement('span')
-        span.className = 'token ' + token.type
-        span.textContent = piece
-        fragment.append(span)
-      }
+      else fragment.createSpan({ cls: 'token ' + token.type, text: piece })
       lineStart = piece.endsWith('\n')
       if (lineStart) line++
     }
@@ -72,8 +64,7 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
   const diagram = cell.diagram && !['eval', 'output', 'include'].some(key => execute(key) === 'false')
   if (options.label) pre.dataset.qmdId = options.label
   if (diagram || caption || options.filename || fold === 'true' || fold === 'show') {
-    const figure = code.ownerDocument.createElement('figure')
-    figure.className = 'qmd-cell'
+    const figure = (code.ownerDocument.defaultView ?? window).createEl('figure', { cls: 'qmd-cell' })
     if (options.label) {
       delete pre.dataset.qmdId
       figure.dataset.qmdId = options.label
