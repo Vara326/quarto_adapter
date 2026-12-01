@@ -6,9 +6,10 @@ import { adaptReading } from './reading'
 import { quartoEditor } from './editor'
 import { registerNewNote } from './create-note'
 import { ProjectFiles } from './projects'
+import { registerFormatting } from './formatting'
 
 export default class QuartoAdapter extends Plugin {
-  onload() {
+  async onload() {
     const registry = (this.app as unknown as { viewRegistry?: { getTypeByExtension?(ext: string): string | undefined } }).viewRegistry
     const registered = registry?.getTypeByExtension?.('qmd')
     if (registered && registered !== 'markdown') throw new Error('另一个插件已为 .qmd 注册专用视图。')
@@ -23,5 +24,6 @@ export default class QuartoAdapter extends Plugin {
     navigation.start()
     adaptReading(this, navigation, projects)
     this.registerEditorExtension(quartoEditor(navigation, projects))
+    await registerFormatting(this)
   }
 }

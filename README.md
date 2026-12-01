@@ -40,6 +40,15 @@ You can read these elements directly in Obsidian without rendering the document 
 - Search for Quarto labels and jump to them from the command palette.
 - Autocomplete citations from the bibliography specified in your document or from entries in its `references` field.
 
+### Quarto formatting
+
+Run **Format current Quarto note** in the editor to format the entire `.qmd` offline with the bundled Panache formatter. Code blocks, including R and Python, keep their original text, cell options, and blank lines. If the plugin cannot reliably identify a code fence's boundaries, it keeps the original text. One undo restores the note.
+
+The plugin settings have two independent switches. Both are off by default.
+
+- **Format on save** writes your current text to disk first, including on autosave. When formatting finishes, the plugin saves the formatted text if you are still editing the same version. If the YAML front matter, a display equation, a code fence, or a Quarto fenced block is still open, it keeps the text as written.
+- **Format while typing** tidies spacing on a heading with attributes or a fenced block opener when you finish the closing `}` or press Enter at the end of the line. For example, `## Method    {#sec-method}` becomes `## Method {#sec-method}`. Pressing Enter after the closing `:::` formats the block you just finished.
+
 ## Installation
 
 Requires Obsidian 1.15.1 or later.

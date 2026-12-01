@@ -422,6 +422,149 @@ assert.equal(evaluate(async original => {
   await view.save()
   return inserted === '[-@sample:2026' && await app.vault.read(view.file) === original
 }, authoringSource), true)
+const formatFile = scope + '/Format.qmd'
+const messyHeading = '## 方法    {#sec-a}', tidyHeading = '## 方法 {#sec-a}'
+const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join('\n')
+const formatSource = [messyHeading, '', cell, '', '[[Target|别名]]', ''].join('\n')
+evaluate(async (path, text) => { await app.vault.create(path, text); return true }, formatFile, formatSource)
+setMode(formatFile, 'source', true)
+const toggles = (values = []) => evaluate(async values => {
+  app.setting.open()
+  app.setting.openTabById('quarto-adapter')
+  const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
+  const controls = [...tab.containerEl.querySelectorAll('.checkbox-container')]
+  if (controls.length !== 2) throw Error('格式化设置缺失')
+  const previous = controls.map(control => control.classList.contains('is-enabled'))
+  for (const [i, value] of values.entries()) if (value !== previous[i]) controls[i].click()
+  app.setting.close()
+  return previous
+}, values)
+const originalToggles = toggles([false, false])
+try {
+  cli('command', 'id=quarto-adapter:format-qmd')
+  await until('手动格式化未生效或更改了代码', expected => app.workspace.activeLeaf.view.editor.getValue() === expected,
+    formatSource.replace(messyHeading, tidyHeading))
+  assert.equal(evaluate(() => { const e = app.workspace.activeLeaf.view.editor; e.undo(); return e.getValue() }), formatSource)
+  assert.equal(evaluate(async original => {
+    const e = app.workspace.activeLeaf.view.editor
+    app.commands.executeCommandById('quarto-adapter:format-qmd')
+    e.replaceRange('继续输入', { line: e.lastLine(), ch: 0 })
+    await new Promise(done => setTimeout(done, 150))
+    return e.getValue() === original + '继续输入'
+  }, formatSource), true)
+  toggles([true, false])
+  assert.equal(evaluate(async () => {
+    const v = app.workspace.activeLeaf.view
+    v.editor.replaceRange('正文', { line: v.editor.lastLine(), ch: 0 })
+    await v.save()
+    return (await app.vault.read(v.file)).split('\n')[0]
+  }), tidyHeading)
+  assert.equal(evaluate(async () => {
+    const v = app.workspace.activeLeaf.view
+    v.editor.undo()
+    await v.save()
+    return (await app.vault.read(v.file)).split('\n')[0]
+  }), messyHeading)
+  evaluate(() => {
+    const e = app.workspace.activeLeaf.view.editor
+    e.replaceRange('继续写', { line: e.lastLine(), ch: 0 })
+    return true
+  })
+  await until('Obsidian 自动保存时没有格式化', async heading => {
+    const v = app.workspace.activeLeaf.view
+    return (await app.vault.read(v.file)).startsWith(heading + '\n') && v.editor.getLine(0) === heading
+  }, tidyHeading)
+  const whileSaving = formatSource + '第一版'
+  assert.deepEqual(evaluate(async source => {
+    const view = app.workspace.activeLeaf.view, file = view.file
+    const post = Worker.prototype.postMessage
+    let release, saving, persisted
+    try {
+      Worker.prototype.postMessage = function(message, ...options) {
+        if (message?.scope === 'document' && message.source === source && !release) {
+          release = () => post.call(this, message, ...options)
+        } else post.call(this, message, ...options)
+      }
+      view.editor.setValue(source)
+      saving = view.save()
+      for (let i = 0; !release && i < 100; i++) await new Promise(done => setTimeout(done, 10))
+      if (!release) throw Error('未收到格式化请求')
+      persisted = await app.vault.adapter.read(file.path)
+      view.editor.replaceRange('继续输入', view.editor.offsetToPos(source.length))
+    } finally {
+      Worker.prototype.postMessage = post
+      release?.()
+    }
+    await saving
+    return [persisted, view.editor.getValue(), await app.vault.adapter.read(file.path)]
+  }, whileSaving), [whileSaving, whileSaving + '继续输入', whileSaving + '继续输入'])
+  assert.equal(evaluate(async (target, source, heading) => {
+    const leaf = app.workspace.activeLeaf, view = leaf.view, file = view.file
+    const other = app.vault.getFileByPath(target), previous = await app.vault.read(other)
+    view.editor.setValue(source + '切换前的正文')
+    const saving = view.save()
+    await leaf.openFile(other)
+    await saving
+    return (await app.vault.read(file)).startsWith(heading + '\n') &&
+      (await app.vault.read(file)).endsWith('切换前的正文\n') && await app.vault.read(other) === previous
+  }, study, formatSource, tidyHeading), true)
+  setMode(formatFile, 'source', true)
+  toggles([false, true])
+  const unfinished = '::::   {.callout-note   collapse="true"}'
+  evaluate((heading, block) => {
+    const e = app.workspace.activeLeaf.view.editor
+    e.setValue(heading + '\n\n' + block)
+    e.setCursor({ line: 2, ch: block.length })
+    e.focus()
+    return true
+  }, messyHeading, unfinished)
+  for (const type of ['keyDown', 'keyUp']) cli('dev:cdp', 'method=Input.dispatchKeyEvent',
+    'params=' + JSON.stringify({ type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }))
+  await until('回车后没有局部格式化刚写完的围栏', (heading, block) => {
+    const e = app.workspace.activeLeaf.view.editor
+    return e.getLine(0) === heading && e.getLine(2) === block && e.getCursor().line === 3
+  }, messyHeading, ':::: {.callout-note collapse="true"}')
+  evaluate(heading => {
+    const e = app.workspace.activeLeaf.view.editor
+    e.setValue([heading, '', '::::   {.callout-note}', '正文', '::::'].join('\n'))
+    e.setCursor({ line: 4, ch: 4 })
+    e.focus()
+    return true
+  }, messyHeading)
+  for (const type of ['keyDown', 'keyUp']) cli('dev:cdp', 'method=Input.dispatchKeyEvent',
+    'params=' + JSON.stringify({ type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }))
+  await until('闭合围栏后没有只整理当前块', heading => {
+    const e = app.workspace.activeLeaf.view.editor
+    return e.getValue() === [heading, '', '::: {.callout-note}', '正文', ':::', ''].join('\n') && e.getCursor().line === 5
+  }, messyHeading)
+  evaluate(() => {
+    const e = app.workspace.activeLeaf.view.editor
+    e.setValue('## 标题    {#sec-x')
+    e.setCursor({ line: 0, ch: e.getLine(0).length })
+    e.focus()
+    return true
+  })
+  cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
+  await until('输入右花括号后没有格式化标题', () => app.workspace.activeLeaf.view.editor.getValue() === '## 标题 {#sec-x}')
+  evaluate(() => {
+    const e = app.workspace.activeLeaf.view.editor
+    e.setValue('## 输入法    {#sec-ime')
+    e.setCursor({ line: 0, ch: e.getLine(0).length })
+    e.focus()
+    return true
+  })
+  cli('dev:cdp', 'method=Input.imeSetComposition', 'params=' + JSON.stringify({ text: '}', selectionStart: 1, selectionEnd: 1 }))
+  assert.equal(evaluate(async () => {
+    await new Promise(done => setTimeout(done, 150))
+    const e = app.workspace.activeLeaf.view.editor
+    return e.cm.composing && e.getValue() === '## 输入法    {#sec-ime}'
+  }), true)
+  cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
+  await until('输入法提交右花括号后没有整理标题', () =>
+    app.workspace.activeLeaf.view.editor.getValue() === '## 输入法 {#sec-ime}')
+} finally {
+  toggles(originalToggles)
+}
 const large = scope + '/Large.qmd'
 const perf = evaluate(async large => {
   const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。\n').join('\n')
@@ -462,4 +605,4 @@ cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
 assert.equal(cli('dev:errors'), 'No errors captured.')
-console.log('已验证实时预览与源码高亮、图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
+console.log('已验证三种格式化触发方式与撤销、预览与源码高亮、图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
