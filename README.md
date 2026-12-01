@@ -55,6 +55,8 @@ After installing and enabling the plugin, click a `.qmd` file in your vault to s
 
 To create a Quarto note, right-click a folder and choose **新建 Quarto 笔记** (“New Quarto note”), or run the same command from the command palette.
 
+If an `include`, `embed`, or `video` shortcode points to an HTTP or HTTPS URL, the plugin displays it as a link. Clicking the link opens the URL from the document in your browser.
+
 Most other actions work the same way as they do in regular Obsidian notes.
 
 ## How Quarto Adapter works with Quarto

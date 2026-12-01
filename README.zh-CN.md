@@ -55,6 +55,8 @@ Quarto Adapter 是一个 Obsidian 插件，它允许你直接在 Obsidian 中创
 
 如果你想创建一份新的 Quarto 笔记，可以右键点击文件夹，选择「新建 Quarto 笔记」，也可以通过命令面板执行同名命令。
 
+如果 `include`、`embed` 或 `video` 短代码指向 HTTP 或 HTTPS 网址，插件会将它显示为链接。点击链接时，浏览器会打开文档指定的网址。
+
 其余操作与普通的 Obsidian 笔记基本一致。
 
 ## 与 Quarto 的关系
