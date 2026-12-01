@@ -53,6 +53,10 @@ The plugin settings have two independent switches. Both are off by default.
 
 Requires Obsidian 1.15.1 or later.
 
+Open **Settings → Community plugins → Browse**, search for **Quarto Adapter**, then select **Install** and **Enable**. You can also open the plugin from the [community directory](https://community.obsidian.md/plugins/quarto-adapter).
+
+### Manual installation
+
 1. Go to the [Releases](https://github.com/Vara326/quarto_adapter/releases) page and download `main.js`, `manifest.json`, and `styles.css` from the same release.
 2. Place all three files in your vault’s `.obsidian/plugins/quarto-adapter/` folder. Create the folder if needed.
 3. Open Obsidian and go to **Settings → Community plugins**.
