@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { inlineParts, parseAttributes } from '../src/inline.ts'
 import { dimension, project, textStyle } from '../src/projection.ts'
-import { parseDocument } from '../src/syntax.ts'
+import { openBlockAttribute, parseDocument } from '../src/syntax.ts'
 
 const fixture = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8')
 
@@ -60,6 +60,28 @@ test('行内属性、上标、下标和交叉引用保留代码、公式、引�
   assert.match(view.text, /class="qmd-underline"/)
   assert.match(view.text, /me@example.org @Smith2024/)
   assert.deepEqual(inlineParts('[@Smith2024, p. 4] `@fig-hide` $@fig-hide$', new Map()), [])
+})
+
+test('交叉引用和上下标保留 Unicode 边界、嵌套标记和原文位置', () => {
+  const source = [
+    '𠮷@fig-letter', 'e\u0301@fig-mark', '.@fig-dot', '@@fig-double', '🧪@fig-emoji',
+    '`@fig-code`@fig-after', '``x` @fig-hidden``', '$x\\$ @fig-math$', '^^@fig-inside^', 'H~2~', 'x^3^'
+  ].join(' ')
+  const expected = ['@fig-emoji', '@fig-after', '@fig-inside', '~2~', '^3^']
+  const parts = inlineParts(source, new Map())
+  assert.deepEqual(parts.map(({ from, to }) => [from, source.slice(from, to)]), expected.map(value => [source.indexOf(value), value]))
+})
+
+test('跨行属性和显示公式按反斜杠与美元符号的位置解析', () => {
+  const line = '## 🧪 标题 {#sec-a'
+  assert.equal(openBlockAttribute(line), line.indexOf('{'))
+  assert.equal(openBlockAttribute('## 标题 \\{#escaped'), -1)
+  assert.equal(openBlockAttribute('::: ${#expression'), -1)
+  const doc = parseDocument(['$$', 'x\\$$ {#eq-escaped}', 'x\\\\$$ {#eq-end}', '$$y\\\\$$ {#eq-inline}', '# Next'].join('\n'))
+  assert.equal(doc.targets.has('eq-escaped'), false)
+  assert.equal(doc.targets.get('eq-end')[0].line, 0)
+  assert.equal(doc.targets.get('eq-inline')[0].line, 3)
+  assert.equal(doc.headings.get(4).text, 'Next')
 })
 
 test('宽度、引号与非法属性', () => {

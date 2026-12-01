@@ -1,4 +1,4 @@
-import { metadataValue, scalar, type Metadata } from './metadata.ts'
+import { emptyRecord, metadataValue, scalar, type Metadata } from './metadata.ts'
 
 function shortcodeScanner() {
   const closers: string[] = []
@@ -55,7 +55,7 @@ export function shortcodeView(source: string, doc: { metadata: Metadata, variabl
   const body = source.slice(3).replace(/>\s*\}\}$/, '').trim()
   const tokens = body.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []
   const name = tokens.shift()
-  const args: string[] = [], options: Record<string, string> = Object.create(null)
+  const args: string[] = [], options = emptyRecord<string>()
   for (const token of tokens) {
     const named = /^([\w-]+)=(.*)$/s.exec(token)
     const value = (named ? named[2] : token).replace(/^(["'])(.*)\1$/s, '$2')

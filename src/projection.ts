@@ -75,11 +75,11 @@ function projectLine(text: string, doc: QuartoDocument, path?: string) {
   const raw = text.trim()
   if (path && raw.startsWith('{{<') && shortcodeEnd(raw, 0) === raw.length) {
     const view = shortcodeView(raw, doc)
-    if (view.path && !/[#\[\]|\r\n]/.test(view.path)) {
+    if (view.path && !/[#[\]|\r\n]/.test(view.path)) {
       const include = view.resource === 'include' && /\.(?:qmd|md)$/i.test(view.path)
       const video = view.resource === 'video' && /\.(?:mp4|m4v|mov|webm|ogv)$/i.test(view.path)
       const target = resolvePath(path, view.path, doc.projectRoot)
-      if ((include || video) && target && target !== path && !/[\[\]|]/.test(target)) return '![[/' + target + ']]'
+      if ((include || video) && target && target !== path && !/[[\]|]/.test(target)) return '![[/' + target + ']]'
     }
   }
   return projectInline(text, doc)
@@ -111,7 +111,7 @@ export function project(source: string, context?: ProjectContext, path?: string)
   let shortcodeEndLine = -1
   for (let i = 0; i < lines.length; i++) {
     const block = doc.divs.get(i)
-    const current = stack.at(-1)
+    const current = stack[stack.length - 1]
     let prefix = '> '.repeat(stack.length)
     const wrapped = doc.wrappedAttributes.get(i)
     let line = wrapped?.text ?? lines[i]

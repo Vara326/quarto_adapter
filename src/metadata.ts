@@ -2,6 +2,10 @@ import { parseDocument } from 'yaml'
 
 export type Metadata = Record<string, unknown>
 
+export function emptyRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>
+}
+
 export function mapping(value: unknown): Metadata {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Metadata : {}
 }
@@ -18,7 +22,7 @@ export function yamlValue(source: string): unknown {
 export function readYaml(source: string) { return mapping(yamlValue(source)) }
 
 export function mergeMetadata(base: Metadata, extra: Metadata): Metadata {
-  const result = Object.assign(Object.create(null), base) as Metadata
+  const result = Object.assign(emptyRecord<unknown>(), base)
   for (const [key, value] of Object.entries(extra)) {
     const before = result[key]
     if (before !== undefined && (Array.isArray(before) || Array.isArray(value))) result[key] = [...new Set([before, value].flat())]

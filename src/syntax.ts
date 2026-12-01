@@ -1,5 +1,5 @@
 import { attributeList, conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
-import { bibliographyPaths, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
+import { bibliographyPaths, emptyRecord, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
 import { multilineShortcode } from './shortcodes.ts'
 
 export interface Target {
@@ -71,7 +71,8 @@ export function endAttributes(text: string) {
 
 export function openBlockAttribute(text: string) {
   if (!text.includes('{') || !/^ {0,3}(?:#{1,6}\s|:{3,})/.test(text)) return -1
-  return /(?<![\\$])\{(?=\s*(?:[#.-]|[\w:-]+=|$))[^{}`]*$/.exec(text)?.index ?? -1
+  const match = /(^|[^\\$])\{(?=\s*(?:[#.-]|[\w:-]+=|$))[^{}`]*$/.exec(text)
+  return match ? match.index + match[1].length : -1
 }
 
 function wrappedBlockAttributes(lines: string[], start: number) {
@@ -209,7 +210,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
     }
     if (math >= 0) {
       doc.literals.add(i)
-      if (!/(?<!\\)(?:\\\\)*\$\$\s*(?:\{[^{}]*\})?\s*$/.test(text)) continue
+      if (!/(?:^|[^\\])(?:\\\\)*\$\$\s*(?:\{[^{}]*\})?\s*$/.test(text)) continue
       const attrs = endAttributes(text)
       if (attrs) {
         doc.attributes.set(i, attrs)
@@ -239,7 +240,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
       const raw = /^\{=([\w-]+)\}$/.exec(info)
       const language = (attrs?.classes[0] ?? spec?.[1] ?? raw?.[1] ?? '').toLowerCase()
       const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1,
-        language: language || (/^[\w+#.-]+$/.test(info) ? info.toLowerCase() : ''), options: Object.create(null) }
+        language: language || (/^[\w+#.-]+$/.test(info) ? info.toLowerCase() : ''), options: emptyRecord<string>() }
       if (engine === 'mermaid' || engine === 'dot') cell.diagram = engine
       if (attrs?.id) cell.options.label = attrs.id
       if (attrs) Object.assign(cell.options, attrs.values)
@@ -253,7 +254,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
       continue
     }
     const displayMath = /^ {0,3}\$\$(?!\$)/.exec(text)
-    if (displayMath && !/(?<!\\)(?:\\\\)*\$\$/.test(text.slice(displayMath[0].length))) {
+    if (displayMath && !/(?:^|[^\\])(?:\\\\)*\$\$/.test(text.slice(displayMath[0].length))) {
       doc.literals.add(i)
       math = i
       continue
@@ -280,7 +281,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
           block.end = i
           block.caption = floatCaption(block, lines, doc)
           doc.divs.set(block.start, block)
-          const parent = pending.at(-1)
+          const parent = pending[pending.length - 1]
           if (parent) parent.children.push(block)
           else doc.roots.push(block)
           bookmark(block.attributes.id, block.start, block.caption ?? blockTitle(block))
@@ -297,7 +298,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
       continue
     }
     const parts = /[\])`]\{/.test(text) ? inlineParts(text, doc.targets, doc.crossrefKinds) : []
-    const last = parts.at(-1)
+    const last = parts[parts.length - 1]
     const trailingInline = last?.attributes && last.to === text.trimEnd().length
     let attrs = endAttributes(text)
     if (trailingInline && last.from > 0 && /^ {0,3}#{1,6}\s/.test(text)) attrs = undefined
@@ -330,7 +331,7 @@ export function parseDocument(source: string, project?: ProjectContext, path = '
     if (heading) {
       const label = heading[2]
       doc.headings.set(i, { text: label, level: heading[1].length })
-      const parent = pending.at(-1)
+      const parent = pending[pending.length - 1]
       if (parent && !parent.title && parent.titleLine === -1 &&
         (parent.kind.startsWith('callout-') || parent.kind === 'theorem') &&
         firstContent === i) {

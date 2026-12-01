@@ -1,4 +1,4 @@
-import { metadataValue, type Metadata } from './metadata.ts'
+import { emptyRecord, metadataValue, type Metadata } from './metadata.ts'
 import { shortcodeEnd } from './shortcodes.ts'
 
 export interface Attributes {
@@ -36,7 +36,7 @@ export const attributeList = /\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+
 const crossref = /^(?:sec|fig|tbl|eq|lst|thm|lem|cor|prp|cnj|def|exm|exr|sol|rem|nte|tip|wrn|cau|imp|prf|alg|vid)-/i
 
 export function parseAttributes(source: string): Attributes | null {
-  const data: Attributes = { id: '', classes: [], values: Object.create(null) }
+  const data: Attributes = { id: '', classes: [], values: emptyRecord<string>() }
   const tokens = /(?:^|\s+)(?:([#.])([^\s{}]+)|([\w:-]+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s{}]+))|(-))(?=\s|$)/gy
   const body = source.trim().replace(/^\{([\s\S]*)\}$/, '$1').trim()
   let match: RegExpExecArray | null
@@ -71,23 +71,30 @@ export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, c
 
 const captureAttributes = (name: string) => '(?<' + name + '>' + attributeList.source + ')'
 const inlinePattern = [
-  /\\.|<!--.*?(?:-->|$)|\[\[[^\]]*\]\]|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>\[\]{}]+/,
-  /(?<code>(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
-  /(?<math>\${1,2})(?![\s$])(?:\\.|[^$\\])+?(?<!\s)\k<math>(?!\d)/,
+  /\\.|<!--.*?(?:-->|$)|\[\[[^\]]*\]\]|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
+  /(?<code>(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
+  /(?<math>\${1,2})(?![\s$])(?:\\.|[^$\\])*?(?:\\\S|[^\s$\\])\k<math>(?!\d)/,
   /(?<ojs>\$\{(?:[^{}$`"'\n]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\{[^{}\n]*\})+\})(?=$|[\s.,;:!?，。；：！？、)\]])/u,
   /(?<shortcode>\{\{\{?<)/,
-  /(?<link>!?\[(?<linkText>(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))/.source + captureAttributes('linkAttrs') + '?',
-  /\[(?<span>(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)\]/.source + captureAttributes('attrs'),
+  /(?<link>!?\[(?<linkText>(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))/.source + captureAttributes('linkAttrs') + '?',
+  /\[(?<span>(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\]/.source + captureAttributes('attrs'),
   /(?<footnote>\[\^[^\s\]]+\]:?|\^\[)/,
-  /(?<![\p{L}\p{M}\p{N}_.@])@(?:\{(?<bracedId>[^{}\s]+)\}|(?<id>[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*))/u,
-  /(?<![~^])(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
+  /@(?:\{(?<bracedId>[^{}\s]+)\}|(?<id>[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*))/u,
+  /(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
 ].map(pattern => typeof pattern === 'string' ? pattern : pattern.source).join('|')
 
 export function* inlineMatches(text: string) {
   const tokens = new RegExp(inlinePattern, 'gsu')
   let match: RegExpExecArray | null
   while ((match = tokens.exec(text))) {
-    if (match.groups!.shortcode) {
+    const groups = match.groups!
+    const insideWord = (groups.id || groups.bracedId) && /[\p{L}\p{M}\p{N}_.@]$/u.test(text.slice(Math.max(0, match.index - 2), match.index))
+    const repeatedScript = groups.script && /[~^]/.test(text.charAt(match.index - 1))
+    if (insideWord || repeatedScript) {
+      tokens.lastIndex = match.index + 1
+      continue
+    }
+    if (groups.shortcode) {
       const end = shortcodeEnd(text, match.index)
       if (end < 0) continue
       tokens.lastIndex = end

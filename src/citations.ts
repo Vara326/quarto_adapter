@@ -16,7 +16,7 @@ function cslEntries(data: unknown): Citation[] {
 
 function bibEntries(text: string): Citation[] {
   const entries: Citation[] = []
-  const entry = /(?:^|(?<=[})]))[ \t]*@([a-z]+)\s*([{(])/gim
+  const entry = /(?:^|[})])[ \t]*@([a-z]+)\s*([{(])/gim
   let match: RegExpExecArray | null
   while ((match = entry.exec(text))) {
     const key = /^\s*([^\s,{}()]+)\s*,/.exec(text.slice(entry.lastIndex))
@@ -32,7 +32,7 @@ function bibEntries(text: string): Citation[] {
       else if (char === '{') braces++
       else if (char === '}' && braces) braces--
       else if (!quoted && !braces && char === end) {
-        entry.lastIndex = i + 1
+        entry.lastIndex = i
         break
       }
     }
