@@ -36,7 +36,8 @@ interface HostCli {
 }
 
 function markdownInput(file: TFile): TFile {
-  return Object.create(file, { extension: { value: 'md' } }) as TFile
+  const input: unknown = Object.create(file, { extension: { value: 'md' } })
+  return input instanceof TFile ? input : file
 }
 
 function adaptCli(plugin: Plugin) {

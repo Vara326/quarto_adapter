@@ -23,7 +23,7 @@ flowchart LR
 digraph { A -> B }
 ```
 
-::: {#tbl-results .list-table aligns="l,r" tbl-colwidths="[60,40]"}
+::: {#tbl-results .list-table aligns="l,r" tbl-colwidths="[60,40]" tbl-cap-location="bottom"}
 
 样本数量
 
@@ -41,7 +41,7 @@ digraph { A -> B }
 
 ![第二组](diagram.svg){#fig-second}
 
-![合计](diagram.svg){#fig-total}
+[![合计](diagram.svg)](diagram.svg){#fig-total}
 
 分组对照。
 

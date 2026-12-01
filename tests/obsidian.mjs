@@ -10,13 +10,30 @@ const cli = (...args) => execFileSync(process.platform === 'win32' ? 'Obsidian.c
   ['vault=' + basename(vault), ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true }).trim()
 assert.equal(resolve(cli('vault', 'info=path')), vault)
 cli('dev:debug', 'on')
-cli('dev:errors', 'clear')
 cli('dev:cdp', 'method=Page.bringToFront')
+const emulateFocus = enabled => cli('dev:cdp', 'method=Emulation.setFocusEmulationEnabled', 'params=' + JSON.stringify({ enabled }))
+emulateFocus(true)
 const evaluate = (fn, ...args) => {
   const result = cli('eval', 'code=(async()=>JSON.stringify(await (' + fn.toString() + ')(...' + JSON.stringify(args) + ')))()')
   if (!result.startsWith('=> ')) throw new Error(result)
   return JSON.parse(result.slice(3))
 }
+process.once('exit', () => {
+  try {
+    evaluate(async scope => {
+      const folder = app.vault.getFolderByPath(scope)
+      if (!folder) return false
+      if (folder.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')
+      await app.vault.trash(folder, false)
+      return true
+    }, scope)
+  } finally { emulateFocus(false) }
+})
+evaluate(async () => {
+  await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)))
+  return true
+})
+cli('dev:errors', 'clear')
 const until = async (label, fn, ...args) => {
   for (let i = 0; i < 60; i++) {
     const result = evaluate(fn, ...args)
@@ -287,7 +304,7 @@ evaluate(async (book, authoring, source, diagram) => {
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
   await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
   await app.vault.create(book + '/part/_metadata.yml', 'department: 统计')
-  await app.vault.create(book + '/refs.bib', '@article{sample:2026,\n title={Sample}\n}')
+  await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @article{sample:2026,\n title={Sample}\n}')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
   await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
   await app.vault.create(book + '/part/diagram.svg', diagram)
@@ -297,11 +314,28 @@ evaluate(async (book, authoring, source, diagram) => {
 setMode(authoring, 'preview')
 await readerReady(authoring)
 await until('阅读视图未显示 Quarto 图形、项目变量或列表表格', () => {
-  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  const renderer = app.workspace.activeLeaf.view.previewMode.renderer
+  const sections = renderer.sections
+  const embed = sections.find(section => section.el.querySelector('.markdown-embed'))
+  if (embed && !embed.el.querySelector('.markdown-embed strong')) {
+    renderer.previewEl.scrollTop = renderer.getSectionTop(embed)
+    renderer.onRender()
+  }
   return sections.some(s => s.el.querySelector('[data-qmd-id="fig-flow"] .mermaid svg')) &&
     sections.some(s => s.el.querySelector('[data-qmd-id="tbl-results"] table')) &&
     sections.some(s => s.el.textContent.includes('实验室 统计')) &&
     sections.some(s => s.el.querySelector('.markdown-embed strong')?.textContent === '方法说明')
+})
+await until('列表表题未显示在表格下方', () => {
+  const renderer = app.workspace.activeLeaf.view.previewMode.renderer
+  const section = renderer.sections.find(s => s.el.querySelector('[data-qmd-id="tbl-results"] table'))
+  if (!section) return false
+  renderer.previewEl.scrollTop = renderer.getSectionTop(section)
+  renderer.onRender()
+  const table = section.el.querySelector('[data-qmd-id="tbl-results"] table')
+  if (!table?.caption) return false
+  const caption = table.caption.getBoundingClientRect(), body = table.tBodies[0].getBoundingClientRect()
+  return caption.height > 0 && body.height > 0 && caption.top >= body.bottom - 1
 })
 assert.deepEqual(evaluate(() => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
@@ -318,6 +352,7 @@ assert.deepEqual(evaluate(() => {
     rows: all('.qmd-layout-row').map(r => [r.children.length, r.style.gridTemplateColumns.match(/[\d.]+fr/g), r.lastElementChild.style.gridColumn]),
     caption: all('.qmd-float-caption')[0].textContent,
     localImage: all('[data-qmd-id="fig-first"] img')[0].src.includes('/book/part/diagram.svg'),
+    linkedImage: all('[data-qmd-id="fig-total"] a.internal-link')[0]?.getAttribute('data-href'),
     keyboard: all('kbd.qmd-kbd')[0].textContent,
     condition: sections.some(s => s.el.textContent.includes('打印版说明')),
     tabs: tabs.map(t => t.querySelector('[aria-selected="true"]').textContent),
@@ -330,7 +365,7 @@ assert.deepEqual(evaluate(() => {
   ref: '@Fig-flow', diagrams: [true, true], titles: ['数据处理流程', '节点关系', '拟合示例'],
   table: ['样本数量', '组别', 2, 'right', '60%'],
   rows: [[2, ['2fr', '1fr', '1fr'], '3'], [1, ['1fr'], '1']],
-  caption: '分组对照。', localImage: true, keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
+  caption: '分组对照。', localImage: true, linkedImage: 'diagram.svg', keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
   listing: ['fit.py', false, '展开代码'], lineNumber: '1', widths: '35%', icon: true
 })
 assert.deepEqual(evaluate(() => {
@@ -428,9 +463,3 @@ await until('重载后索引未恢复', study => app.metadataCache.getCache(stud
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
 assert.equal(cli('dev:errors'), 'No errors captured.')
 console.log('已验证实时预览与源码高亮、图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
-await evaluate(async scope => {
-  const folder = app.vault.getFolderByPath(scope)
-  if (folder?.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')
-  await app.vault.trash(folder, false)
-  return true
-}, scope)

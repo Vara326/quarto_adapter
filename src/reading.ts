@@ -30,12 +30,11 @@ function mapLocation(loc: Loc, model: Projection, end: boolean) {
 
 function patchParser(proto: SectionRenderer, modelFor: (path: string, text: string) => Projection) {
   const wrap = (parse: () => void) => function(this: SectionRenderer) {
-    const renderer = this
-    const path = renderer.owner?.path
-    if (!path || !isQmd(path)) return parse.call(renderer)
+    const path = this.owner?.path
+    if (!path || !isQmd(path)) return parse.call(this)
     let model: Projection
-    const parser = new Proxy(renderer, {
-      get(target, property) {
+    const parser = new Proxy(this, {
+      get(target, property): unknown {
         if (property === 'text') {
           model = modelFor(path, target.text)
           return model.text
@@ -113,10 +112,10 @@ function tabset(callout: HTMLElement, group?: TabGroup) {
       buttons.push(btn)
       const panel = content.createDiv({ cls: 'qmd-tab-panel', attr: { role: 'tabpanel', 'aria-label': btn.textContent ?? '' } })
       panel.dataset.qmdTabIndex = String(index)
-      if (child instanceof HTMLElement && child.dataset.qmdId) panel.dataset.qmdId = child.dataset.qmdId
+      if (child.instanceOf(HTMLElement) && child.dataset.qmdId) panel.dataset.qmdId = child.dataset.qmdId
       panels.push(panel)
       child.remove()
-    } else if (panels.length) panels.at(-1)!.append(child)
+    } else if (panels.length) panels[panels.length - 1].append(child)
   }
   select(0)
   if (group) {
@@ -266,7 +265,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       const line = Number(marker.dataset.qmdFigure)
       const image = doc.images.get(line)
       const embed = marker.previousElementSibling as HTMLElement | null
-      if (!image || !embed || !embed.matches('img, .internal-embed, a.image-embed, a:has(img, .image-embed)')) continue
+      if (!image || !embed?.matches('img, .internal-embed, a')) continue
       const figure = el.ownerDocument.createElement('figure')
       figure.className = 'qmd-figure'
       applyAttributes(figure, image.attributes)

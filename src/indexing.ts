@@ -1,10 +1,14 @@
 import { around } from 'monkey-around'
-import { iterateCacheRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
+import { iterateRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
 import { parseDocument, type Target } from './syntax'
-import { resolvePath } from './metadata'
+import { emptyRecord, resolvePath } from './metadata'
 
 type EachRef = (ref: Reference) => void
 type EachFileRef = (path: string, ref: Reference) => void
+
+function visitReferences(cache: CachedMetadata, callback: EachRef) {
+  if (!iterateRefs(cache.links ?? [], callback)) iterateRefs(cache.embeds ?? [], callback)
+}
 
 interface LinkUpdater {
   iterateReferences(callback: EachFileRef): void
@@ -76,14 +80,14 @@ export class NoteIndex {
         for (const [file, entry] of entries) if (!host.isUserIgnored(file.path)) callback(file.path, entry.cache)
       }
     }))
-    const markdownUpdates = Object.create(host, { linkUpdaters: { value: Object.create(null) } }) as HostCache
+    const markdownUpdates = Object.create(host, { linkUpdaters: { value: emptyRecord<LinkUpdater>() } }) as HostCache
     const updater: LinkUpdater = {
       iterateReferences(callback) {
-        for (const [file, entry] of entries) iterateCacheRefs(entry.cache, ref => { callback(file.path, ref) })
+        for (const [file, entry] of entries) visitReferences(entry.cache, ref => { callback(file.path, ref) })
       },
       iterateReferencesForFile(path, callback) {
         const cache = cacheFor(path)
-        if (cache) iterateCacheRefs(cache, callback)
+        if (cache) visitReferences(cache, callback)
       },
       applyUpdates(file, updates) { return markdownUpdates.updateInternalLinks(new Map([[file.path, updates]])) },
       async renameSubpath() {}
@@ -247,7 +251,7 @@ export class NoteIndex {
           if (this.active && this.versions.has(file)) console.error('Quarto Adapter 索引失败', path, error)
         }
         if (performance.now() - lastYield > 16) {
-          await new Promise(resolve => setTimeout(resolve, 0))
+          await new Promise<void>(resolve => window.setTimeout(resolve, 0))
           lastYield = performance.now()
         }
       }

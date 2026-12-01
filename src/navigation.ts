@@ -53,8 +53,8 @@ export class Navigation {
   constructor(private plugin: Plugin, private index: NoteIndex, private projects: ProjectFiles) {}
 
   start() {
-    const nav = this
-    const { plugin } = this
+    const { plugin, index } = this
+    const go = this.go.bind(this)
     plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, (editor, file) => {
       const active = this.editorDocuments.get(editor)
       return active?.path === file.path ? active.doc : parseDocument(editor.getValue(), this.projects.forFile(file.path), file.path)
@@ -66,9 +66,9 @@ export class Navigation {
         if (parsed.subpath.startsWith('#') && !parsed.subpath.startsWith('#^')) {
           const file = plugin.app.metadataCache.getFirstLinkpathDest(parsed.path, source)
           if (file && isQmd(file.path)) {
-            const targets = nav.index.find(parsed.subpath.slice(1), file.path).filter(t => t.file === file)
+            const targets = index.find(parsed.subpath.slice(1), file.path).filter(t => t.file === file)
             if (targets.length === 1) {
-              await nav.go(targets[0], newLeaf, state)
+              await go(targets[0], newLeaf, state)
               return
             }
           }

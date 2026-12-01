@@ -42,6 +42,8 @@
 }
 
 .qmd-figure figcaption p, .qmd-cell figcaption p { margin: 0; }
+.qmd-block-list-table caption { display: table-caption; }
+.qmd-block-list-table .qmd-caption-bottom { caption-side: bottom; }
 .qmd-cell { margin: 1em 0; min-width: 0; }
 .qmd-filename, .qmd-cell summary { color: var(--text-muted); font-size: var(--font-small); }
 .qmd-diagram { max-width: 100%; }

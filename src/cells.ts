@@ -1,21 +1,20 @@
-import { loadPrism, MarkdownRenderChild, MarkdownRenderer, type App, type MarkdownPostProcessorContext } from 'obsidian'
+import { MarkdownRenderChild, MarkdownRenderer, type App, type MarkdownPostProcessorContext } from 'obsidian'
 import type { Viz } from '@viz-js/viz'
 import { mapping, resolvePath, scalar } from './metadata'
 import { dimension, projectInline, type Projection } from './projection'
+import { grammarFor, loadPrism } from './prism'
 import type { CodeCell } from './syntax'
 
 let graphviz: Promise<Viz> | undefined
 
 async function colorCode(code: HTMLElement, cell: CodeCell, numbered: boolean) {
   const prism = await loadPrism()
-  const language = cell.language
-  const grammar = prism.languages[language]
   const text = code.textContent ?? ''
-  const color = Object.hasOwn(prism.languages, language) && grammar && typeof grammar === 'object' && text.length < 64000
-  if (!color && !numbered) return
+  const grammar = text.length < 64000 ? grammarFor(prism, cell.language) : undefined
+  if (!grammar && !numbered) return
   const fragment = code.ownerDocument.createDocumentFragment()
   let offset = 0, line = cell.start + 1, lineStart = true
-  for (const token of color ? prism.tokenize(text, grammar!) : [text]) {
+  for (const token of grammar ? prism.tokenize(text, grammar) : [text]) {
     const value = text.slice(offset, offset + token.length)
     for (const piece of numbered ? value.match(/[^\n]*\n|[^\n]+$/g) ?? [] : [value]) {
       if (numbered && lineStart) {

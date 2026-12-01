@@ -6,9 +6,13 @@ function positiveInteger(value: string | undefined) {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
 }
 
+function isWidthList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 && value.every(w => typeof w === 'number' && Number.isFinite(w) && w !== 0)
+}
+
 export function tableWidths(table: HTMLTableElement, value: unknown) {
   const widths: unknown = typeof value === 'string' ? value.replace(/^\[|\]$/g, '').split(',').map(Number) : value
-  if (!Array.isArray(widths) || !widths.length || !widths.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)) return
+  if (!isWidthList(widths) || widths.some(w => w < 0)) return
   table.querySelector(':scope > colgroup.qmd-colwidths')?.remove()
   const group = table.ownerDocument.createElement('colgroup')
   group.className = 'qmd-colwidths'
@@ -80,9 +84,8 @@ function layoutRows(attrs: Attributes, count: number): number[][] {
   try {
     const layout: unknown = JSON.parse(values.layout)
     if (!Array.isArray(layout) || !layout.length) return []
-    const rows = Array.isArray(layout[0]) ? layout : [layout]
-    return rows.every(row => Array.isArray(row) && row.some(w => w > 0) &&
-      row.every(w => typeof w === 'number' && Number.isFinite(w) && w !== 0)) ? rows : []
+    const rows: unknown[] = Array.isArray(layout[0]) ? layout : [layout]
+    return rows.every((row): row is number[] => isWidthList(row) && row.some(w => w > 0)) ? rows : []
   } catch {
     return []
   }
@@ -94,7 +97,7 @@ export function layoutBlock(content: HTMLElement, block: DivBlock, defaults: Rec
     const table = listTable(content, block)
     if (table) {
       tableWidths(table, values['tbl-colwidths'] ?? values.widths ?? defaults['tbl-colwidths'])
-      if ((values['tbl-cap-location'] ?? defaults['tbl-cap-location']) === 'bottom' && table.caption) table.caption.style.captionSide = 'bottom'
+      if ((values['tbl-cap-location'] ?? defaults['tbl-cap-location']) === 'bottom') table.caption?.classList.add('qmd-caption-bottom')
     }
     return
   }
@@ -102,7 +105,7 @@ export function layoutBlock(content: HTMLElement, block: DivBlock, defaults: Rec
   if (table && values['tbl-colwidths']) tableWidths(table, values['tbl-colwidths'])
   const caption = block.caption && content.lastElementChild?.tagName === 'P' ? content.lastElementChild : null
   if (caption) caption.classList.add('qmd-float-caption')
-  const cells = Array.from(content.children).filter((el): el is HTMLElement => el instanceof HTMLElement && el !== caption)
+  const cells = Array.from(content.children).filter((el): el is HTMLElement => el.instanceOf(HTMLElement) && el !== caption)
   const rows = layoutRows(block.attributes, cells.length)
   if (cells.length && rows.length) {
     let index = 0, number = 0

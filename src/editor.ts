@@ -1,6 +1,6 @@
 import { StateEffect, type Range } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { editorInfoField, editorLivePreviewField, loadPrism } from 'obsidian'
+import { editorInfoField, editorLivePreviewField } from 'obsidian'
 import { isQmd } from './indexing'
 import { Navigation } from './navigation'
 import type { ProjectFiles } from './projects'
@@ -9,16 +9,16 @@ import { conditionLabel, inlineParts } from './inline'
 import { blockTitle, parseDocument, type CodeCell, type DivBlock, type QuartoDocument } from './syntax'
 import { shortcodeView } from './shortcodes'
 import { SourceHighlights } from './highlight'
+import { grammarFor, loadPrism, type Prism, type PrismToken } from './prism'
 
 const refresh = StateEffect.define<void>()
-type PrismToken = string | { type: string, alias?: string | string[], content: PrismToken | PrismToken[] }
-interface Prism { languages: Record<string, object>; tokenize(text: string, grammar: object): PrismToken[] }
 
 function codeColors(prism: Prism | undefined, language: string, source: string, offset: number) {
   const tokens: Range<Decoration>[] = []
   const name = language === 'ojs' ? 'javascript' : language
-  const grammar = prism?.languages[name]
-  if (!prism || !Object.hasOwn(prism.languages, name) || typeof grammar !== 'object' || !grammar) return tokens
+  if (!prism) return tokens
+  const grammar = grammarFor(prism, name)
+  if (!grammar) return tokens
   const paint = (token: PrismToken, classes: string) => {
     if (typeof token === 'string') {
       const next = offset + token.length
