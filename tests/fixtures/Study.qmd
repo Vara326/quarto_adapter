@@ -1,7 +1,7 @@
 ---
 title: 研究笔记
+lang: zh-CN
 ---
-
 # 方法 {#sec-methods}
 
 QuartoNeedle，[[Target]]、**粗体**、*斜体*、==高亮== 和 $x^2$。

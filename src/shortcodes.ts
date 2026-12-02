@@ -1,4 +1,5 @@
 import { emptyRecord, metadataValue, scalar, type Metadata } from './metadata.ts'
+import { documentLanguage, label } from './language.ts'
 
 function shortcodeScanner() {
   const closers: string[] = []
@@ -62,7 +63,7 @@ export function shortcodeView(source: string, doc: { metadata: Metadata, variabl
     if (named) options[named[1]] = value
     else args.push(value)
   }
-  if (name === 'pagebreak' && !args.length) return { kind: 'pagebreak', text: '分页' }
+  if (name === 'pagebreak' && !args.length) return { kind: 'pagebreak', text: label('分页', 'Page break', documentLanguage(doc.metadata.lang)) }
   if (name === 'kbd' && args.length) return { kind: 'kbd', text: args.join(' ') }
   if ((name === 'meta' || name === 'var') && args.length === 1) {
     const value = metadataValue(name === 'var' ? doc.variables : doc.metadata, args[0])

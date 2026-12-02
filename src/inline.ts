@@ -1,5 +1,6 @@
 import { emptyRecord, metadataValue, type Metadata } from './metadata.ts'
 import { shortcodeEnd } from './shortcodes.ts'
+import { label, type Language } from './language.ts'
 
 export interface Attributes {
   id: string
@@ -7,11 +8,12 @@ export interface Attributes {
   values: Record<string, string>
 }
 
-export function conditionLabel(attrs: Attributes) {
+export function conditionLabel(attrs: Attributes, language?: Language) {
   const behavior = attrs.classes.find(c => c === 'content-visible' || c === 'content-hidden')
   if (!behavior) return ''
   const terms = Object.entries(attrs.values).filter(([key]) => /^(when|unless)-(format|meta|profile)$/.test(key))
-  return [behavior === 'content-visible' ? '显示条件' : '隐藏条件', ...terms.map(([key, value]) => key + '=' + value)].join(' · ')
+  const title = behavior === 'content-visible' ? label('显示条件', 'Show when', language) : label('隐藏条件', 'Hide when', language)
+  return [title, ...terms.map(([key, value]) => key + '=' + value)].join(' · ')
 }
 
 export function readingVisibility(attrs: Attributes, metadata: Metadata): boolean | undefined {

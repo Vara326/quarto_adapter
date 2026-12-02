@@ -1,4 +1,5 @@
 import { MarkdownRenderChild, Modal, type App, type MarkdownPostProcessorContext } from 'obsidian'
+import { label } from './language'
 
 interface LightboxImage {
   line: number
@@ -17,7 +18,7 @@ export class Lightboxes {
     items.add(item)
     embed.tabIndex = 0
     embed.setAttribute('role', 'button')
-    embed.setAttribute('aria-label', '放大图片 ' + item.description)
+    embed.setAttribute('aria-label', label('放大图片', 'Enlarge image') + (item.description ? ' ' + item.description : ''))
     embed.classList.add('qmd-zoom')
     const child = new MarkdownRenderChild(item.figure)
     let active: Modal | undefined
@@ -39,7 +40,7 @@ export class Lightboxes {
       active?.close()
       active = modal
       modal.onClose = () => { active = undefined }
-      modal.setTitle('图片预览')
+      modal.setTitle(label('图片预览', 'Image preview'))
       const picture = modal.contentEl.createEl('img', { cls: 'qmd-lightbox-image' })
       const caption = modal.contentEl.createEl('p')
       const show = (step: number) => {
@@ -54,8 +55,8 @@ export class Lightboxes {
       }
       if (gallery.length > 1) {
         const controls = modal.contentEl.createDiv({ cls: 'qmd-lightbox-controls' })
-        controls.createEl('button', { text: '上一张' }).onclick = () => show(-1)
-        controls.createEl('button', { text: '下一张' }).onclick = () => show(1)
+        controls.createEl('button', { text: label('上一张', 'Previous image') }).onclick = () => show(-1)
+        controls.createEl('button', { text: label('下一张', 'Next image') }).onclick = () => show(1)
         modal.scope.register([], 'ArrowLeft', () => { show(-1); return false })
         modal.scope.register([], 'ArrowRight', () => { show(1); return false })
       }

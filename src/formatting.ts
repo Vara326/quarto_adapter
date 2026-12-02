@@ -2,47 +2,18 @@ import { isolateHistory } from '@codemirror/commands'
 import { Transaction, type Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { around } from 'monkey-around'
-import { editorInfoField, getLanguage, MarkdownView, Notice, Plugin, PluginSettingTab, type SettingDefinitionItem } from 'obsidian'
+import { editorInfoField, MarkdownView, Notice, Plugin, type TFile } from 'obsidian'
 import { FormatClient } from './format-client'
 import type { FormatEdit } from './format-content'
 import { isQmd } from './indexing'
-import { mapping } from './metadata'
+import { label } from './language'
+import type { Preferences } from './settings'
 
-const chinese = () => /^zh(?:[-_]|$)/i.test(getLanguage() || navigator.language)
-const label = (en: string, zh: string) => chinese() ? zh : en
-interface Preferences { onSave: boolean, onType: boolean }
-
-class FormatSettings extends PluginSettingTab {
-  constructor(plugin: Plugin, private prefs: Preferences, private persist: () => Promise<void>) { super(plugin.app, plugin) }
-  getSettingDefinitions(): SettingDefinitionItem<keyof Preferences>[] {
-    return [
-      {
-        name: label('Format on save', '保存时格式化'),
-        desc: label('Format the current Quarto note when Obsidian saves your edits.', 'Obsidian 保存编辑内容时，格式化当前 Quarto 笔记。'),
-        control: { type: 'toggle', key: 'onSave', defaultValue: false }
-      },
-      {
-        name: label('Format while typing', '输入时格式化'),
-        desc: label('Tidy a Quarto heading or block after a closing brace or Enter.', '输入右花括号或按回车后，整理刚写好的 Quarto 标题或围栏块。'),
-        control: { type: 'toggle', key: 'onType', defaultValue: false }
-      }
-    ]
-  }
-  getControlValue(key: keyof Preferences) { return this.prefs[key] }
-  async setControlValue(key: keyof Preferences, value: unknown) {
-    if (typeof value !== 'boolean' || this.prefs[key] === value) return
-    this.prefs[key] = value
-    await this.persist()
-  }
+interface WritableMarkdownView extends MarkdownView {
+  writeData(file: TFile, text: string, previous: string): Promise<void>
 }
 
-export async function registerFormatting(plugin: Plugin) {
-  const data = mapping(await plugin.loadData())
-  const formatting = mapping(data.formatting)
-  const prefs: Preferences = { onSave: formatting.onSave === true, onType: formatting.onType === true }
-  plugin.addSettingTab(new FormatSettings(plugin, prefs, async () => {
-    await plugin.saveData({ ...data, formatting: { ...formatting, ...prefs } })
-  }))
+export function registerFormatting(plugin: Plugin, prefs: Preferences) {
   const client = new FormatClient()
   let active = true
   plugin.register(() => { active = false; client.close() })
@@ -52,7 +23,7 @@ export async function registerFormatting(plugin: Plugin) {
   const report = (error: unknown) => {
     if (!active) return
     console.error('Quarto Adapter', error)
-    new Notice(label('Could not format the Quarto note. Your text was kept.', '无法格式化这篇 Quarto 笔记，已保留原文。'))
+    new Notice(label('无法格式化这篇 Quarto 笔记，已保留原文。', 'Could not format the Quarto note. Your text was kept.'))
   }
   const apply = (cm: EditorView, edits: FormatEdit[]) => {
     if (!edits.length) return false
@@ -79,7 +50,19 @@ export async function registerFormatting(plugin: Plugin) {
     const el = view.contentEl.querySelector<HTMLElement>('.markdown-source-view .cm-editor')
     return el && EditorView.findFromDOM(el)
   }
-  plugin.addCommand({ id: 'format-qmd', name: label('Format current Quarto note', '格式化当前 Quarto 笔记'),
+  const existingViews = new WeakSet(plugin.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view))
+  const managedSaves = new WeakMap<MarkdownView, number>()
+  const proto = MarkdownView.prototype as WritableMarkdownView
+  if (typeof proto.writeData === 'function') plugin.register(around(proto, {
+    writeData: next => async function(this: WritableMarkdownView, file, text, previous) {
+      await next.call(this, file, text, previous)
+      if (!active || !prefs.onSave || managedSaves.has(this) || !existingViews.has(this) ||
+        this.file !== file || !isQmd(file.path) || this.getMode() !== 'source') return
+      const cm = findEditor(this)
+      if (cm && saved.get(cm) !== cm.state.doc && this.getViewData() === text) void this.save().catch(report)
+    }
+  }))
+  plugin.addCommand({ id: 'format-qmd', name: label('格式化当前 Quarto 笔记', 'Format current Quarto note'),
     editorCheckCallback: (checking, editor, info) => {
       if (!(info instanceof MarkdownView) || !isQmd(info.file?.path) || info.editor !== editor) return false
       const cm = findEditor(info)
@@ -92,18 +75,25 @@ export async function registerFormatting(plugin: Plugin) {
     const cm = prefs.onSave && this.app === plugin.app && isQmd(file?.path) && this.getMode() === 'source' && findEditor(this)
     if (!cm || currentFile(cm) !== file) return next.call(this, clear)
     const doc = cm.state.doc
-    await next.call(this, clear)
-    if (this.file !== file || currentFile(cm) !== file) return
-    if (cm.state.doc !== doc) return next.call(this, clear)
-    if (!active || !prefs.onSave || cm.composing || saved.get(cm) === doc) return
-    let pending = pendingSaves.get(cm)
-    if (pending?.doc !== doc) {
-      pending = { doc, done: formatDocument(cm, true) }
-      pendingSaves.set(cm, pending)
+    managedSaves.set(this, (managedSaves.get(this) ?? 0) + 1)
+    try {
+      await next.call(this, clear)
+      if (this.file !== file || currentFile(cm) !== file) return
+      if (cm.state.doc !== doc) { await next.call(this, clear); return }
+      if (!active || !prefs.onSave || cm.composing || saved.get(cm) === doc) return
+      let pending = pendingSaves.get(cm)
+      if (pending?.doc !== doc) {
+        pending = { doc, done: formatDocument(cm, true) }
+        pendingSaves.set(cm, pending)
+      }
+      await pending.done
+      if (pendingSaves.get(cm) === pending) pendingSaves.delete(cm)
+      if (this.file === file && cm.state.doc !== doc) await next.call(this, clear)
+    } finally {
+      const remaining = managedSaves.get(this)! - 1
+      if (remaining) managedSaves.set(this, remaining)
+      else managedSaves.delete(this)
     }
-    await pending.done
-    if (pendingSaves.get(cm) === pending) pendingSaves.delete(cm)
-    if (this.file === file && cm.state.doc !== doc) await next.call(this, clear)
   } }))
   const typing = ViewPlugin.fromClass(class {
     private pending = new Set<{ to: number }>()

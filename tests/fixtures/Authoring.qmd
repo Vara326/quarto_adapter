@@ -1,5 +1,6 @@
 ---
 title: Quarto 写作示例
+lang: zh-CN
 params:
   group: 试验组
 callout-icon: false

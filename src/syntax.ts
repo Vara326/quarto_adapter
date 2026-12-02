@@ -1,6 +1,8 @@
 import { attributeList, conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
 import { bibliographyPaths, emptyRecord, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
 import { multilineShortcode } from './shortcodes.ts'
+import { documentLanguage, label, type Language } from './language.ts'
+import { kindName, type ReadingNumbers } from './crossrefs.ts'
 
 export interface Target {
   id: string
@@ -26,6 +28,7 @@ export interface CodeCell {
   end: number
   bodyStart: number
   language: string
+  executable: boolean
   diagram?: 'mermaid' | 'dot'
   options: Record<string, string>
 }
@@ -35,6 +38,9 @@ export interface QuartoDocument {
   lines: string[]
   metadata: Metadata
   defaults: Metadata
+  language: Language
+  numbering?: ReadingNumbers
+  equations: Map<number, number>
   variables: Metadata
   projectRoot?: string
   bibliographies: string[]
@@ -58,10 +64,7 @@ export const cellOption = /^(\s*(?:#|\/\/|--|%%?|;)\|) ?(.*)$/
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const trailing = new RegExp('\\s*(' + attributeList.source + ')\\s*#*\\s*$', 'u')
 const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
-const theoremKinds: Record<string, string> = {
-  thm: '定理', lem: '引理', cor: '推论', prp: '命题', cnj: '猜想',
-  def: '定义', exm: '例', exr: '练习', sol: '解答', rem: '说明'
-}
+const theoremKinds = new Set(['thm', 'lem', 'cor', 'prp', 'cnj', 'def', 'exm', 'exr', 'sol', 'rem'])
 
 export function endAttributes(text: string) {
   if (!text.includes('{') || !text.includes('}')) return undefined
@@ -94,21 +97,21 @@ function blockKind(attrs: Attributes): string {
   const callout = attrs.classes.find(c => /^callout-(note|tip|important|caution|warning)$/.test(c))
   if (callout) return callout
   const prefix = attrs.id.split('-')[0]
-  if (Object.hasOwn(theoremKinds, prefix)) return 'theorem'
+  if (theoremKinds.has(prefix)) return 'theorem'
   return attrs.classes.find(c => ['panel-tabset', 'columns', 'column', 'proof', 'solution', 'remark', 'list-table',
     'content-visible', 'content-hidden', 'notes'].includes(c)) ?? 'div'
 }
 
-export function blockTitle(block: DivBlock): string {
+export function blockTitle(block: DivBlock, language?: Language): string {
   if (block.title) return block.title
-  const condition = conditionLabel(block.attributes)
+  const condition = conditionLabel(block.attributes, language)
   if (condition) return condition
-  const titles: Record<string, string> = {
-    'callout-note': '注', 'callout-tip': '提示', 'callout-important': '重要',
-    'callout-warning': '警告', 'callout-caution': '注意', proof: '证明', solution: '解答', remark: '说明', notes: '演讲者备注'
+  const kinds: Record<string, string> = {
+    'callout-note': 'nte', 'callout-tip': 'tip', 'callout-important': 'imp',
+    'callout-warning': 'wrn', 'callout-caution': 'cau', proof: 'prf', solution: 'sol', remark: 'rem', notes: 'notes'
   }
   const prefix = block.attributes.id.split('-')[0]
-  return titles[block.kind] ?? (Object.hasOwn(theoremKinds, prefix) ? theoremKinds[prefix] : '')
+  return kindName(kinds[block.kind] ?? prefix, language) ?? ''
 }
 
 function floatCaption(block: DivBlock, lines: string[], doc: QuartoDocument) {
@@ -166,9 +169,10 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
   const metadata = project ? mergeMetadata(project.metadata, local) : local
   const html = mergeMetadata(mapping(mapping(project?.metadata.format).html), mapping(mapping(local.format).html))
   const defaults = { ...metadata, ...html }
+  const language = documentLanguage(defaults.lang)
   const custom = mapping(metadata.crossref).custom
   const doc: QuartoDocument = {
-    unfinished: false, lines, metadata, defaults, variables: project?.variables ?? {}, projectRoot: project?.root,
+    unfinished: false, lines, metadata, defaults, language, equations: new Map(), variables: project?.variables ?? {}, projectRoot: project?.root,
     bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
     crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
     targets: new Map(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
@@ -223,9 +227,10 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       doc.literals.add(i)
       if (!/(?:^|[^\\])(?:\\\\)*\$\$\s*(?:\{[^{}]*\})?\s*$/.test(text)) continue
       const attrs = endAttributes(text)
+      doc.equations.set(i, math)
       if (attrs) {
         doc.attributes.set(i, attrs)
-        bookmark(attrs.data.id, math, '公式')
+        bookmark(attrs.data.id, math, label('公式', 'Equation', language))
       }
       math = -1
       continue
@@ -250,7 +255,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       const engine = /^\{\s*([a-zA-Z][\w+#.-]*)(?:[,\s]|\})/.exec(info)?.[1].toLowerCase()
       const raw = /^\{=([\w-]+)\}$/.exec(info)
       const language = (attrs?.classes[0] ?? spec?.[1] ?? raw?.[1] ?? '').toLowerCase()
-      const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1,
+      const cell: CodeCell = { start: i, end: lines.length, bodyStart: i + 1, executable: !!engine,
         language: language || (/^[\w+#.-]+$/.test(info) ? info.toLowerCase() : ''), options: emptyRecord<string>() }
       if (engine === 'mermaid' || engine === 'dot') cell.diagram = engine
       if (attrs?.id) cell.options.label = attrs.id
@@ -295,7 +300,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
           const parent = pending[pending.length - 1]
           if (parent) parent.children.push(block)
           else doc.roots.push(block)
-          bookmark(block.attributes.id, block.start, block.caption ?? blockTitle(block))
+          bookmark(block.attributes.id, block.start, block.caption ?? blockTitle(block, language))
         }
         continue
       }
@@ -315,10 +320,13 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     let attrs = endAttributes(text)
     if (trailingInline && last.from > 0 && /^ {0,3}#{1,6}\s/.test(text)) attrs = undefined
     const body = attrs ? text.slice(0, attrs.from) : text
-    if (attrs && /^ {0,3}\$\$.+\$\$\s*$/.test(body)) {
+    if (displayMath && /^ {0,3}\$\$.+\$\$\s*$/.test(body)) {
       doc.literals.add(i)
-      doc.attributes.set(i, attrs)
-      bookmark(attrs.data.id, i, '公式')
+      doc.equations.set(i, i)
+      if (attrs) {
+        doc.attributes.set(i, attrs)
+        bookmark(attrs.data.id, i, label('公式', 'Equation', language))
+      }
       continue
     }
     const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(body)

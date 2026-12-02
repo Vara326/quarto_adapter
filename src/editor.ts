@@ -221,7 +221,7 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
           }
           if (block) {
             if (i === block.start || i === block.end) {
-              const title = block.titleLine >= 0 ? blockTitle({ ...block, title: '' }) : blockTitle(block)
+              const title = blockTitle(block.titleLine >= 0 ? { ...block, title: '' } : block, doc.language)
               const label = i === block.start && title ? new Label(title, 'qmd-editor-title') : undefined
               replace(0, line.length, label)
               continue
@@ -263,7 +263,7 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
               replace(part.from, inner)
               replace(end, part.to)
               if (end > inner) ranges.push(Decoration.mark({ class: part.attributes ? inlineClasses(part.attributes) : 'qmd-' + part.kind,
-                attributes: part.attributes ? { style: textStyle(part.attributes), title: part.attributes.values.title ?? conditionLabel(part.attributes) } : undefined }).range(line.from + inner, line.from + end))
+                attributes: part.attributes ? { style: textStyle(part.attributes), title: part.attributes.values.title ?? conditionLabel(part.attributes, doc.language) } : undefined }).range(line.from + inner, line.from + end))
             }
           }
         }

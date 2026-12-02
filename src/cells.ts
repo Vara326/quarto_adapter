@@ -1,19 +1,20 @@
 import { MarkdownRenderChild, MarkdownRenderer, type App, type MarkdownPostProcessorContext } from 'obsidian'
 import type { Viz } from '@viz-js/viz'
 import { mapping, resolvePath, scalar } from './metadata'
-import { dimension, projectInline, type Projection } from './projection'
+import { dimension, escapeHtml, projectInline, type Projection } from './projection'
 import { grammarFor, loadPrism } from './prism'
 import type { CodeCell } from './syntax'
+import { label } from './language'
 
 let graphviz: Promise<Viz> | undefined
 
-async function colorCode(code: HTMLElement, cell: CodeCell, numbered: boolean) {
+async function colorCode(code: HTMLElement, cell: CodeCell, numbered: boolean, sourceLine: number) {
   const prism = await loadPrism()
   const text = code.textContent ?? ''
   const grammar = text.length < 64000 ? grammarFor(prism, cell.language) : undefined
   if (!grammar && !numbered) return
   const fragment = (code.ownerDocument.defaultView ?? window).createFragment()
-  let offset = 0, line = cell.start + 1, lineStart = true
+  let offset = 0, line = sourceLine, lineStart = true
   for (const token of grammar ? prism.tokenize(text, grammar) : [text]) {
     const value = text.slice(offset, offset + token.length)
     for (const piece of numbered ? value.match(/[^\n]*\n|[^\n]+$/g) ?? [] : [value]) {
@@ -36,7 +37,7 @@ async function drawDiagram(app: App, cell: CodeCell, model: Projection, path: st
   if (cell.options.file) {
     const target = resolvePath(path, cell.options.file, model.doc.projectRoot)
     const file = target && app.vault.getFileByPath(target)
-    if (!file) throw new Error('找不到图形文件 ' + cell.options.file)
+    if (!file) throw new Error(label('找不到图形文件 ', 'Diagram file not found: ') + cell.options.file)
     source = await app.vault.cachedRead(file)
   }
   if (cell.diagram === 'dot') {
@@ -61,7 +62,17 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
   const caption = options['fig-cap'] || options['tbl-cap'] || options['lst-cap']
   const fold = option('code-fold')
   const execute = (key: string) => options[key] ?? scalar(mapping(doc.defaults.execute)[key])
+  const echo = execute('echo')
   const diagram = cell.diagram && !['eval', 'output', 'include'].some(key => execute(key) === 'false')
+  const hideCode = cell.executable && (echo === 'false' || cell.diagram && echo !== 'true' && echo !== 'fenced')
+  if (hideCode && !diagram && !caption) { pre.remove(); return }
+  const sourceLine = echo === 'fenced' ? cell.start + 1 : cell.bodyStart
+  if (sourceLine > cell.start + 1) {
+    code.textContent = model.lines.slice(sourceLine, cell.end).join('\n') + '\n'
+  }
+  const numbered = option('code-line-numbers') === 'true'
+  const highlight = () => colorCode(code, cell, numbered, sourceLine)
+  const ref = doc.numbering?.references.get(options.label)
   if (options.label) pre.dataset.qmdId = options.label
   if (diagram || caption || options.filename || fold === 'true' || fold === 'show') {
     const figure = (code.ownerDocument.defaultView ?? window).createEl('figure', { cls: 'qmd-cell' })
@@ -72,11 +83,13 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
     pre.replaceWith(figure)
     const child = new MarkdownRenderChild(figure)
     ctx.addChild(child)
-    if (options.filename) figure.createDiv({ cls: 'qmd-filename', text: options.filename })
-    if (fold === 'true' || fold === 'show') {
-      const details = figure.createEl('details')
+    let details: HTMLDetailsElement | undefined
+    if (options.filename && !hideCode) figure.createDiv({ cls: 'qmd-filename', text: options.filename })
+    if (hideCode && !diagram) pre.remove()
+    else if (fold === 'true' || fold === 'show') {
+      details = figure.createEl('details')
       details.open = fold === 'show'
-      details.createEl('summary', { text: option('code-summary') ?? '代码' })
+      details.createEl('summary', { text: option('code-summary') ?? label('代码', 'Code', doc.language) })
       details.append(pre)
     } else figure.append(pre)
     if (diagram) {
@@ -89,22 +102,28 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
       }
       try {
         await drawDiagram(app, cell, model, ctx.sourcePath, graphic, child)
-        if (execute('echo') !== 'true' && execute('echo') !== 'fenced') {
+        if (hideCode) {
           if (pre.parentElement?.tagName === 'DETAILS') pre.parentElement.remove()
           else pre.remove()
         }
       } catch (error) {
         graphic.replaceChildren()
-        graphic.createEl('small', { text: '图形预览失败 · ' + (error instanceof Error ? error.message : String(error)) })
+        graphic.createEl('small', { text: label('图形预览失败', 'Diagram preview failed') + ' · ' + (error instanceof Error ? error.message : String(error)) })
       }
       figure.dataset.qmdAlign = option('fig-align') ?? 'center'
     }
-    if (caption) {
+    if (caption || ref) {
       const cap = figure.createEl('figcaption')
       const type = options['tbl-cap'] ? 'tbl' : options['lst-cap'] ? 'lst' : 'fig'
-      if ((option(type + '-cap-location') ?? option('cap-location')) === 'top') figure.prepend(cap)
-      await MarkdownRenderer.render(app, projectInline(caption.trim(), doc), cap, ctx.sourcePath, child)
+      if ((option(type + '-cap-location') ?? option('cap-location') ?? (type === 'fig' ? 'bottom' : 'top')) === 'top') figure.prepend(cap)
+      const prefix = caption ? ref?.caption : ref?.title
+      await MarkdownRenderer.render(app, escapeHtml(prefix ?? '') + projectInline(caption?.trim() ?? '', doc), cap, ctx.sourcePath, child)
+    }
+    if (!figure.contains(pre)) return
+    if (details && !details.open) {
+      child.registerDomEvent(details, 'toggle', highlight, { once: true })
+      return
     }
   }
-  if (pre.parentElement) await colorCode(code, cell, option('code-line-numbers') === 'true')
+  await highlight()
 }

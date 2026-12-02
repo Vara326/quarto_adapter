@@ -1,7 +1,9 @@
-import { conditionLabel, inlineParts, readingVisibility, type Attributes } from './inline.ts'
+import { conditionLabel, inlineParts, readingVisibility, type Attributes, type InlinePart } from './inline.ts'
 import { blockTitle, parseDocument, type DivBlock, type QuartoDocument } from './syntax.ts'
 import { mapping, resolvePath, scalar, type ProjectContext } from './metadata.ts'
 import { shortcodeEnd, shortcodeView } from './shortcodes.ts'
+import { readingNumbers } from './crossrefs.ts'
+import type { Preferences } from './settings.ts'
 
 export function escapeHtml(text: string) {
   return text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -29,14 +31,51 @@ export function textStyle(attrs: Attributes) {
 }
 
 
+function referenceGroup(text: string, parts: InlinePart[], index: number, doc: QuartoDocument) {
+  const first = parts[index]
+  const start = (part: InlinePart) => text[part.from - 1] === '-' ? part.from - 1 : part.from
+  const anchor = (part: InlinePart) => {
+    const id = escapeHtml(part.target!)
+    const ref = doc.numbering?.references.get(part.target!)
+    let display = '@' + part.text
+    if (ref) {
+      const prefix = /^[A-Z]/.test(part.text) ? ref.prefix.charAt(0).toUpperCase() + ref.prefix.slice(1) : ref.prefix
+      display = start(part) < part.from || !prefix ? ref.number : prefix + ref.space + ref.number
+    }
+    return '<a class="qmd-reference" data-qmd-ref="' + id + '" href="#' + id + '">' + escapeHtml(display) + '</a>'
+  }
+  const html = anchor(first)
+  if (!doc.numbering?.references.has(first.target!)) return { from: first.from, to: first.to, html, index }
+  const from = start(first)
+  if (text[from - 1] === '[' && text[from - 2] !== '\\') {
+    const links = [html]
+    for (let i = index; i < parts.length; i++) {
+      const part = parts[i]
+      if (text[part.to] === ']') return { from: from - 1, to: part.to + 1, html: links.join(', '), index: i }
+      const next = parts[i + 1]
+      if (next?.kind !== 'reference' || !doc.numbering.references.has(next.target!) ||
+        !/^\s*;\s*$/.test(text.slice(part.to, start(next)))) break
+      links.push(anchor(next))
+    }
+  }
+  return { from, to: first.to, html, index }
+}
+
 export function projectInline(text: string, doc: QuartoDocument) {
   if (!/[@{~^]/.test(text)) return text
   const parts = inlineParts(text, doc.targets, doc.crossrefKinds)
   let output = '', end = 0
-  for (const p of parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    if (p.kind === 'reference') {
+      const group = referenceGroup(text, parts, i, doc)
+      output += text.slice(end, group.from) + group.html
+      end = group.to
+      i = group.index
+      continue
+    }
     output += text.slice(end, p.from)
-    if (p.kind === 'reference') output += '<a class="qmd-reference" data-qmd-ref="' + escapeHtml(p.target!) + '" href="#' + escapeHtml(p.target!) + '">@' + escapeHtml(p.text) + '</a>'
-    else if (p.kind === 'shortcode') {
+    if (p.kind === 'shortcode') {
       const view = shortcodeView(p.text, doc)
       const label = escapeHtml(view.text.replace(/\s*[\r\n]+\s*/g, ' ')).replace(/\|/g, '&#124;')
       if (view.kind === 'kbd') output += '<kbd class="qmd-kbd">' + label + '</kbd>'
@@ -54,7 +93,7 @@ export function projectInline(text: string, doc: QuartoDocument) {
       const a = p.attributes!
       if (readingVisibility(a, doc.defaults) !== false) {
         const cellAttrs = p.text ? '' : ' data-qmd-cell-attrs="' + escapeHtml(text.slice(p.from + 2, p.to)) + '"'
-        output += '<span class="' + inlineClasses(a) + '" data-qmd-id="' + escapeHtml(a.id) + '" title="' + escapeHtml(a.values.title ?? conditionLabel(a)) + '" style="' + textStyle(a) + '"' + cellAttrs + '>' + projectInline(p.text, doc) + '</span>'
+        output += '<span class="' + inlineClasses(a) + '" data-qmd-id="' + escapeHtml(a.id) + '" title="' + escapeHtml(a.values.title ?? conditionLabel(a, doc.language)) + '" style="' + textStyle(a) + '"' + cellAttrs + '>' + projectInline(p.text, doc) + '</span>'
       }
     } else output += '<' + p.kind + '>' + p.text + '</' + p.kind + '>'
     end = p.to
@@ -69,6 +108,19 @@ export interface Projection {
   offsets: number[]
   doc: QuartoDocument
   diagramFiles: Set<string>
+  visibleEquations: Set<number>
+  preview(id: string): string | undefined
+}
+
+function sectionLeadEnd(doc: QuartoDocument, start: number) {
+  let next = start + 1
+  while (next < doc.lines.length && !doc.lines[next].trim()) next++
+  let end = start
+  while (next < doc.lines.length && doc.lines[next].trim() && !doc.literals.has(next) &&
+    !doc.headings.has(next) && !doc.images.has(next) && !doc.tableHeaders.has(next) && !/^\s*(?:>{1,3}|:{3,}|\||[-*+]\s|\d+[.)]\s)/.test(doc.lines[next])) {
+    end = next++
+  }
+  return end
 }
 
 function projectLine(text: string, doc: QuartoDocument, path?: string) {
@@ -92,14 +144,31 @@ function signature(text: string) {
   return '-' + (hash >>> 0).toString(36)
 }
 
-export function project(source: string, context?: ProjectContext, path?: string): Projection {
+export function project(source: string, context?: ProjectContext, path?: string, prefs?: Pick<Preferences, 'numberReferences' | 'foldCode' | 'zoomImages'>): Projection {
   const doc = parseDocument(source, context, path)
+  if (prefs?.foldCode) doc.defaults['code-fold'] ??= true
+  if (prefs?.zoomImages) doc.defaults.lightbox ??= true
+  if (prefs?.numberReferences !== false && doc.defaults.crossref !== false) doc.numbering = readingNumbers(doc)
+  const references = doc.numbering?.references
+  const captionStarts = new Map<number, string>()
+  const tableCaptionLines = new Set(doc.tableHeaders.values())
+  for (const block of doc.divs.values()) {
+    const ref = references?.get(block.attributes.id)
+    if (ref && block.captionLines) captionStarts.set(block.captionLines.start, ref.caption)
+  }
   const lines = doc.lines
   const offsets = [0]
   for (const m of source.matchAll(/\r\n?|\n/g)) offsets.push(m.index + m[0].length)
   const stack: DivBlock[] = []
   const output: string[] = []
+  const previews = new Map<string, { start: number, end: number, depth: number }>()
+  const recordPreview = (id: string | undefined, start: number, end: number) => {
+    if (id && doc.defaults['crossrefs-hover'] !== false && doc.targets.get(id)?.length === 1) {
+      previews.set(id, { start, end, depth: stack.length })
+    }
+  }
   const diagramFiles = new Set<string>()
+  const visibleEquations = new Set<number>()
   const options = ['callout-icon', 'callout-appearance', 'fig-align', 'fig-cap-location', 'tbl-cap-location', 'lst-cap-location', 'cap-location',
     'code-fold', 'code-summary', 'code-overflow', 'code-line-numbers', 'lightbox'].map(key => scalar(doc.defaults[key]))
   const execution = mapping(doc.defaults.execute)
@@ -116,6 +185,8 @@ export function project(source: string, context?: ProjectContext, path?: string)
     const wrapped = doc.wrappedAttributes.get(i)
     let line = wrapped?.text ?? lines[i]
     if (block && i > hiddenEnd && readingVisibility(block.attributes, doc.defaults) === false) hiddenEnd = block.end
+    const cell = doc.cells.get(i)
+    if (cell?.executable && (cell.options.include ?? scalar(execution.include)) === 'false') hiddenEnd = Math.max(hiddenEnd, cell.end)
     if (i <= hiddenEnd || wrapped && i > wrapped.start) { output.push(prefix.trimEnd()); continue }
     const shortcode = doc.multilineShortcodes.get(i)
     if (shortcode) {
@@ -125,46 +196,78 @@ export function project(source: string, context?: ProjectContext, path?: string)
     }
     if (i <= shortcodeEndLine) { output.push(prefix.trimEnd()); continue }
     if (block) {
+      recordPreview(block.attributes.id, i, block.end)
       const kind = block.kind.startsWith('callout-') ? block.kind.slice(8) : 'qmd-' + block.kind
       const collapse = block.attributes.values.collapse
       const fold = collapse === 'true' ? '-' : collapse === 'false' ? '+' : ''
-      const title = block.kind.startsWith('content-') && readingVisibility(block.attributes, doc.defaults) === true ? '' : blockTitle(block)
-      line = '> [!' + kind + ']' + fold + ' <span data-qmd-block="' + i + '" data-qmd-source="' + escapeHtml(line) + '"' + settings + '></span>' + projectInline(title, doc)
+      const ref = references?.get(block.attributes.id)
+      let title = projectInline(blockTitle(block, doc.language), doc)
+      if (ref && block.kind === 'theorem') title = escapeHtml(ref.title) + (block.title ? ' (' + title + ')' : '')
+      if (ref && block.kind.startsWith('callout-')) title = escapeHtml(ref.title) + (block.title ? ': ' + title : '')
+      if (block.kind.startsWith('content-') && readingVisibility(block.attributes, doc.defaults) === true) title = ''
+      line = '> [!' + kind + ']' + fold + ' <span data-qmd-block="' + i + '" data-qmd-source="' + escapeHtml(line) + '"' + settings + '></span>' + title
       stack.push(block)
     } else if (current?.end === i) {
       stack.pop()
       prefix = '> '.repeat(stack.length)
       line = ''
     } else if (current?.titleLine === i) line = ''
-    else if (doc.cells.has(i)) {
-      const cell = doc.cells.get(i)!
+    else if (cell) {
+      recordPreview(cell.options.label, i, cell.end)
       if (path && cell.diagram && cell.options.file) {
         const file = resolvePath(path, cell.options.file, doc.projectRoot)
         if (file) diagramFiles.add(file)
       }
       line = line.replace(/\{.*\}\s*$/, info => {
         const caption = cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? ''
-        const key = signature((info.trim() === '{' + cell.language + '}' ? '' : info) + (caption.includes('{{<') ? projectInline(caption, doc) : ''))
+        const key = signature((info.trim() === '{' + cell.language + '}' ? '' : info) + (references?.get(cell.options.label)?.caption ?? '') +
+          (caption ? projectInline(caption, doc) : '') + doc.language)
         return 'qmd-cell-' + i + '-' + (cell.language || 'text') + defaults + key
       })
     } else if (doc.literals.has(i)) {
+      if (doc.equations.has(i)) visibleEquations.add(i)
       const attrs = doc.attributes.get(i)
-      if (attrs) line = line.slice(0, attrs.from)
+      if (attrs) {
+        const start = doc.equations.get(i)
+        if (start !== undefined) recordPreview(attrs.data.id, start, i)
+        line = line.slice(0, attrs.from)
+        const tag = doc.numbering?.equationTags.get(i)
+        if (tag) line = line.replace(/\$\$(\s*)$/, (_, spaces: string) => '\\tag{' + tag + '}$$' + spaces)
+      }
     } else {
       const attrs = doc.attributes.get(i)
       const image = doc.images.get(i)
       if (doc.tableCaptions.has(i)) {
-        line = '<span class="qmd-table-caption" data-qmd-id="' + escapeHtml(attrs?.data.id ?? '') + '">' + doc.tableCaptions.get(i) + '</span>'
+        line = tableCaptionLines.has(i) ? '' : '<span class="qmd-table-caption" data-qmd-id="' + escapeHtml(attrs?.data.id ?? '') + '">' +
+          escapeHtml(references?.get(attrs?.data.id ?? '')?.caption ?? '') + doc.tableCaptions.get(i) + '</span>'
       } else if (image) {
+        recordPreview(image.attributes?.id, i, i)
         const sourceAttrs = attrs ? escapeHtml(line.slice(attrs.from)) : ''
         line = attrs ? line.slice(0, attrs.from) : line
-        line += '<span data-qmd-figure="' + i + '" data-qmd-source="' + sourceAttrs + '"' + settings + '></span>'
-      } else if (attrs && doc.headings.has(i)) {
-        line = line.slice(0, attrs.from) + '<span data-qmd-attrs="' + i + '" data-qmd-source="' + escapeHtml(line.slice(attrs.from)) + '"></span>'
+        const caption = (references?.get(image.attributes?.id ?? '')?.caption ?? '') + projectInline(image.caption, doc)
+        line += '<span data-qmd-figure="' + i + '" data-qmd-source="' + sourceAttrs + signature(caption) + '"' + settings + '></span>'
+      } else if (doc.headings.has(i)) {
+        if (attrs?.data.id) recordPreview(attrs.data.id, i, i)
+        if (attrs) line = line.slice(0, attrs.from) + '<span data-qmd-attrs="' + i + '" data-qmd-source="' + escapeHtml(line.slice(attrs.from)) + '"></span>'
+        const number = doc.numbering?.headings.get(i)
+        if (number) line = line.replace(/^ {0,3}#{1,6}\s+/, start => start + number + ' ')
       }
       line = projectLine(line, doc, path)
+      if (captionStarts.has(i)) line = escapeHtml(captionStarts.get(i)!) + line
       if (doc.tableHeaders.has(i)) {
         const caption = doc.tableHeaders.get(i)
+        if (caption != null) {
+          const attrs = doc.attributes.get(caption)?.data
+          if (attrs?.id) {
+            let end = i + 1
+            while (lines[end + 1]?.trim() && lines[end + 1].includes('|')) end++
+            recordPreview(attrs.id, i, end)
+          }
+          const captionPrefix = references?.get(attrs?.id ?? '')?.caption ?? ''
+          const hash = signature(doc.lines[caption] + captionPrefix + projectInline(doc.tableCaptions.get(caption) ?? '', doc) + defaults)
+          const marker = '<span data-qmd-table-caption="' + caption + '" data-qmd-source="' + hash + '"></span>'
+          line = line.replace(/(\|?\s*)$/, (_, end: string) => marker + end)
+        }
         const widths = (caption != null && doc.attributes.get(caption)?.data.values['tbl-colwidths']) || doc.defaults['tbl-colwidths']
         if (typeof widths === 'string' || Array.isArray(widths)) {
           const marker = '<span data-qmd-table-widths="' + escapeHtml(String(widths)) + '"></span>'
@@ -174,5 +277,11 @@ export function project(source: string, context?: ProjectContext, path?: string)
     }
     output.push(prefix + line)
   }
-  return { source, text: output.join('\n'), lines, offsets, doc, diagramFiles }
+  const preview = (id: string) => {
+    const range = previews.get(id)
+    if (!range) return
+    const end = doc.headings.has(range.start) ? sectionLeadEnd(doc, range.start) : range.end
+    return output.slice(range.start, end + 1).map(line => line.slice(range.depth * 2)).join('\n')
+  }
+  return { source, text: output.join('\n'), lines, offsets, doc, diagramFiles, visibleEquations, preview }
 }

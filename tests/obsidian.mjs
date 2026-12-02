@@ -18,6 +18,17 @@ const evaluate = (fn, ...args) => {
   if (!result.startsWith('=> ')) throw new Error(result)
   return JSON.parse(result.slice(3))
 }
+const setOptions = options => evaluate(async options => {
+  const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
+  const before = {}
+  for (const [key, value] of Object.entries(options)) {
+    before[key] = tab.getControlValue(key)
+    await tab.setControlValue(key, value)
+  }
+  return before
+}, options)
+const initialOptions = setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true })
+process.once('exit', () => { setOptions(initialOptions) })
 process.once('exit', () => {
   try {
     evaluate(async scope => {
@@ -46,6 +57,8 @@ const setMode = (file, mode, source = false) => evaluate(async (file, mode, sour
   const leaf = app.workspace.getLeaf(false)
   await leaf.openFile(app.vault.getFileByPath(file))
   await leaf.setViewState({ type: 'markdown', state: { file, mode, source }, active: true })
+  await app.workspace.revealLeaf(leaf)
+  app.workspace.setActiveLeaf(leaf, { focus: true })
   return leaf.view.getViewType()
 }, file, mode, source)
 const readerReady = async path => until('阅读视图未绘制完成', path => {
@@ -55,13 +68,32 @@ const readerReady = async path => until('阅读视图未绘制完成', path => {
   r.onRender()
   return r.lastText === r.text && r.sections.length > 2 && r.sections.every(section => section.rendered)
 }, path)
+const moveMouse = (x, y) => cli('dev:cdp', 'method=Input.dispatchMouseEvent', 'params=' + JSON.stringify({ type: 'mouseMoved', x, y }))
+const hoverReference = async (path, id) => {
+  const point = await until('无法将鼠标移到引用 ' + id, (path, id) => {
+    const v = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path)?.view
+    const r = v?.previewMode.renderer, root = r?.previewEl
+    const selector = 'a[data-qmd-ref="' + CSS.escape(id) + '"]'
+    const link = root?.querySelector(selector)
+    if (!link) {
+      const section = r?.sections.find(s => s.el.querySelector(selector))
+      if (section) root.scrollTop = r.getSectionTop(section)
+      return false
+    }
+    link.scrollIntoView({ behavior: 'instant', block: 'center' })
+    const rect = link.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+    return link.contains(link.ownerDocument.elementFromPoint(x, y)) && { x, y, scroll: root.scrollTop }
+  }, path, id)
+  moveMouse(point.x, point.y)
+  return point.scroll
+}
 const study = scope + '/Study.qmd', target = scope + '/Target.md', other = scope + '/Other.qmd'
 const diagram = readFileSync(new URL('./fixtures/diagram.svg', import.meta.url), 'utf8')
 const original = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8').replace(/\r\n/g, '\n') +
   '\n[其他章节](Other.qmd#sec-other)，见 @sec-other。\n\n' +
   '::: {.panel-tabset}\n## 摘要\nA pane\n## 数据\nB pane\n:::\n\n' +
   ':::: {.columns}\n::: {.column width="45%"}\n左栏\n:::\n::: {.column width="50%"}\n右栏\n:::\n::::\n\n' +
-  '| n |\n|---|\n| 2 |\n\n: 样本量 {#tbl-n}\n\n[术语]{.underline} H~2~O\n\n' +
+  '样本量见 @tbl-n。\n\n| n |\n|---|\n| 2 |\n\n: 样本量 {#tbl-n}\n\n[术语]{.underline} H~2~O\n\n' +
   '::: {.callout-tip}\n- [ ] 编辑这个任务\n:::\n\n```{query}\npath:should-stay-code\n```\n'
 const textToken = 'unique' + scope.slice(3)
 const otherId = 'sec-other-' + scope
@@ -103,10 +135,13 @@ assert.equal(JSON.parse(cli('search:context', 'query=' + textToken, 'path=' + sc
 assert.deepEqual(JSON.parse(cli('outline', 'path=' + study, 'format=json'))[0], { level: 1, heading: '方法', line: 5 })
 assert.equal(evaluate(study => app.vault.getFileByPath(study).extension, study), 'qmd')
 setMode(study, 'source')
-await until('实时预览没有代码颜色或图片标题', () => {
-  const el = app.workspace.activeLeaf.view.contentEl
+await until('实时预览没有代码颜色或图片标题', path => {
+  const leaf = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path)
+  if (!leaf) return false
+  if (app.workspace.activeLeaf !== leaf) app.workspace.setActiveLeaf(leaf, { focus: true })
+  const el = leaf.view.contentEl
   return !!el.querySelector('.qmd-token.number') && el.querySelectorAll('.qmd-editor-caption').length === 1 && !!el.querySelector('.math:not(.math-block) mjx-math')
-})
+}, study)
 assert.equal(evaluate(() => {
   const view = app.workspace.activeLeaf.view
   view.editor.setCursor({ line: 4, ch: 3 })
@@ -186,12 +221,154 @@ assert.deepEqual(evaluate(async () => {
     all('code[data-language=r] .token.number').length, all('code[data-language=query]')[0].textContent.trim(),
     tabs[1].getAttribute('aria-selected'), all('.qmd-block-column').length, all('.qmd-table-caption')[0].textContent,
     all('strong').length > 0, all('em').length > 0, all('mark').length > 0, all('.qmd-underline')[0].textContent, all('sub')[0].textContent]
-}), [false, '样本分布', '40%', 'y = x^2', 2, 'path:should-stay-code', 'true', 2, '样本量', true, true, true, '术语', '2'])
+}), [false, '图\u00a01: 样本分布', '40%', 'y = x^2\n\\tag{1}', 2, 'path:should-stay-code', 'true', 2, '表\u00a01: 样本量', true, true, true, '术语', '2'])
+await hoverReference(study, 'tbl-n')
+const tablePoint = await until('悬停在表格编号上时未显示表题、表头和数据', async () => {
+  await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+  const table = document.querySelector('.qmd-reference-preview table')
+  if (table?.caption?.textContent !== '表\u00a01: 样本量' || table.tHead?.textContent.trim() !== 'n' || table.tBodies[0]?.textContent.trim() !== '2') return false
+  const rect = table.getBoundingClientRect()
+  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+  return table.contains(document.elementFromPoint(x, y)) && [x, y]
+})
+moveMouse(...tablePoint)
+await wait(400)
+assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-preview table:hover')), true)
+moveMouse(1, 1)
+await until('鼠标离开后表格预览未收起', () => !document.querySelector('.qmd-reference-popover'))
 assert.equal(evaluate(async () => {
   const view = app.workspace.activeLeaf.view
   await view.save()
   return app.vault.read(view.file)
 }), content)
+const proof = scope + '/Proof.qmd'
+const proofBody = ['# 协方差与独立性', '', '由 @eq-cov 和 [-@eq-moments] 可得结论。再次引用 @eq-cov。', '',
+  '$$C(X,Y)=0$$ {#eq-cov}', '', '$$a=b$$', '', '::: {.callout-note collapse="true"}', '## 计算二阶矩', '',
+  '$$', '\\begin{aligned}', 'E(X)&=0 \\\\', 'E(Y)&=1', '\\end{aligned}', '$$ {#eq-moments}', '', ':::', '',
+  '![示意图](diagram.svg){#fig-example}', '', '```{r}', '#| eval: false', 'rnorm(3)', '```', ''].join('\n')
+const proofText = ['---', 'type: 反例', 'status: 未验证', 'lang: zh-CN', 'aliases: [协方差示例]', 'tags: [协方差, 独立性]',
+  'format:', '  html:', '    toc: true', '---', '', proofBody].join('\n')
+evaluate(async (path, source) => { await app.vault.create(path, source); return true }, proof, proofText)
+cli('command', 'id=properties:open-local')
+setMode(proof, 'preview')
+await until('文件属性面板未读取 Quarto 笔记的属性', path => {
+  const pane = app.workspace.getLeavesOfType('file-properties')[0]?.view
+  if (pane?.file?.path !== path || pane.emptyStateEl.isShown()) return false
+  const data = pane.metadataEditor.serialize()
+  return data.type === '反例' && data.status === '未验证' && data.aliases[0] === '协方差示例' &&
+    data.tags.join() === '协方差,独立性' && data.format.html.toc
+}, proof)
+await readerReady(proof)
+const proofState = () => evaluate(path => {
+  const r = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer
+  const all = selector => r.sections.flatMap(s => Array.from(s.el.querySelectorAll(selector)))
+  return { refs: all('[data-qmd-ref]').map(el => el.textContent), labels: all('.math-block mjx-labels').map(el => el.textContent),
+    anchors: all('.math-block[data-qmd-id]').map(el => el.dataset.qmdId),
+    zoom: all('.qmd-zoom').length, fold: all('.qmd-cell details').length, code: all('code[data-language=r]')[0]?.textContent.trim() }
+}, proof)
+assert.deepEqual(proofState(), {
+  refs: ['式\u00a01', '2', '式\u00a01'], labels: ['(1)', '(2)'], anchors: ['eq-cov', 'eq-moments'],
+  zoom: 0, fold: 0, code: 'rnorm(3)'
+})
+const proofScroll = await hoverReference(proof, 'eq-moments')
+await until('多行公式预览未保留公式内容、编号、折叠状态或阅读位置', (path, scroll) => {
+  const root = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer.previewEl
+  const card = document.querySelector('.qmd-reference-preview')
+  return !!card?.querySelector('mjx-math')?.getAttribute('data-latex')?.includes('\\begin{aligned}') &&
+    card.querySelector('mjx-labels')?.textContent === '(2)' && root.querySelector('.callout.is-collapsed') && Math.abs(root.scrollTop - scroll) < 1
+}, proof, proofScroll)
+await hoverReference(proof, 'eq-cov')
+await until('切换引用后浮窗仍显示上一个公式', () =>
+  document.querySelectorAll('.qmd-reference-preview').length === 1 && document.querySelector('.qmd-reference-preview mjx-labels')?.textContent === '(1)')
+assert.equal(evaluate(async path => {
+  const view = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path).view
+  const root = view.previewMode.renderer.previewEl
+  const link = root.querySelector('[data-qmd-ref="eq-cov"]')
+  await app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter').setControlValue('previewReferences', false)
+  return !!link && root.contains(link) && !document.querySelector('.qmd-reference-popover')
+}, proof), true, '关闭悬停预览时应收起浮窗并保留正在阅读的段落')
+moveMouse(1, 1)
+await hoverReference(proof, 'eq-moments')
+await wait(400)
+assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-popover')), false)
+setOptions({ previewReferences: true })
+await hoverReference(proof, 'eq-cov')
+await until('重新启用悬停预览后已有链接未恢复', () => document.querySelector('.qmd-reference-preview mjx-labels')?.textContent === '(1)')
+evaluate(() => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  return true
+})
+assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-preview')), false)
+evaluate(path => {
+  const view = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view
+  view.previewMode.renderer.sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-ref="eq-moments"]')))[0].click()
+  return true
+}, proof)
+await until('点击数字引用未展开公式所在的折叠块', () => {
+  const v = app.workspace.activeLeaf.view
+  return v.previewMode?.renderer.sections.some(s => s.el.querySelector('.callout:not(.is-collapsed) .math-block[data-qmd-id="eq-moments"]'))
+})
+evaluate(() => {
+  const pane = app.workspace.getLeavesOfType('file-properties')[0].view
+  const field = pane.contentEl.querySelector('[data-property-key="status"] [contenteditable=true]')
+  field.focus()
+  field.textContent = '正确'
+  field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+  field.blur()
+  return true
+})
+await until('属性侧栏的修改未写回原始 Quarto 笔记', async (path, body) => {
+  const file = app.vault.getFileByPath(path), text = await app.vault.read(file)
+  const front = app.metadataCache.getFileCache(file)?.frontmatter
+  return front?.status === '正确' && front.format.html.toc && front.tags.length === 2 && text.endsWith(body)
+}, proof, proofBody)
+evaluate(async path => {
+  await app.vault.process(app.vault.getFileByPath(path), s => s.replace('status: 正确', 'status: 复核').replace('$$C(X,Y)=0$$', () => '$$z=0$$ {#eq-before}\n\n$$C(X,Y)=0$$'))
+  return true
+}, proof)
+await until('外部编辑后，侧栏属性或已有引用未随原稿更新', path => {
+  const pane = app.workspace.getLeavesOfType('file-properties')[0].view
+  const r = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer
+  r.onRender()
+  return pane.metadataEditor.serialize().status === '复核' && r.sections.some(s => s.el.querySelector('[data-qmd-ref="eq-cov"]')?.textContent === '式\u00a02') &&
+    r.sections.some(s => s.el.querySelector('[data-qmd-id="eq-moments"] mjx-labels')?.textContent === '(3)')
+}, proof)
+evaluate(async path => {
+  await app.vault.process(app.vault.getFileByPath(path), text => text.replaceAll('eq-moments', 'eq-second-moment'))
+  return true
+}, proof)
+await until('重命名公式标签后定位点没有更新', path => {
+  const r = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer
+  r.onRender()
+  return r.sections.some(s => s.el.querySelector('.math-block[data-qmd-id="eq-second-moment"]')) &&
+    !r.sections.some(s => s.el.querySelector('.math-block[data-qmd-id="eq-moments"]'))
+}, proof)
+const readingBefore = setOptions({ numberReferences: false, previewReferences: false, foldCode: true, zoomImages: true })
+try {
+  await until('阅读设置未更新已打开的页面', path => {
+    const r = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer
+    r.onRender()
+    return r.sections.some(s => s.el.querySelector('[data-qmd-ref="eq-cov"]')?.textContent === '@eq-cov') &&
+      r.sections.some(s => s.el.querySelector('.qmd-zoom')) && r.sections.some(s => s.el.querySelector('.qmd-cell details')) &&
+      !r.sections.some(s => s.el.querySelector('.math-block mjx-labels'))
+  }, proof)
+  moveMouse(1, 1)
+  await hoverReference(proof, 'eq-cov')
+  await wait(400)
+  assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-popover')), false)
+  cli('plugin:reload', 'id=quarto-adapter')
+  assert.deepEqual(evaluate(() => {
+    const t = app.setting.pluginTabs.find(t => t.id === 'quarto-adapter')
+    return [t.getControlValue('numberReferences'), t.getControlValue('previewReferences'), t.getControlValue('foldCode'), t.getControlValue('zoomImages')]
+  }), [false, false, true, true])
+} finally { setOptions(readingBefore) }
+setMode(target, 'source')
+await until('切换为普通 Markdown 后侧栏仍显示上一份笔记的属性', path => {
+  const v = app.workspace.getLeavesOfType('file-properties')[0].view
+  return v.file?.path === path && !('status' in v.metadataEditor.serialize())
+}, target)
+setMode(study, 'preview')
+await readerReady(study)
 evaluate(async (study, content) => {
   await app.vault.modify(app.vault.getFileByPath(study), content.replace('width=40%', 'width=57%'))
   return true
@@ -299,7 +476,7 @@ const authoringSource = readFileSync(new URL('./fixtures/Authoring.qmd', import.
   '::: {.panel-tabset group="engine"}\n## Julia\nThree\n## R\nFour\n:::\n\n' +
   '```{dot}\n//| file: ../flow.dot\n//| fig-alt: 外部节点图\n```\n\n' +
   '```{#lst-script .python filename="fit.py" code-fold="true" code-summary="展开代码" code-line-numbers="true" lst-cap="拟合示例"}\nx = 1\n```\n\n' +
-  '{{< include ../piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n'
+  '{{< include ../piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n\n参见 @tbl-results。\n'
 evaluate(async (book, authoring, source, diagram) => {
   await app.vault.createFolder(book + '/part')
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
@@ -314,18 +491,32 @@ evaluate(async (book, authoring, source, diagram) => {
 }, book, authoring, authoringSource, diagram)
 setMode(authoring, 'preview')
 await readerReady(authoring)
-await until('阅读视图未显示 Quarto 图形、项目变量或列表表格', () => {
-  const renderer = app.workspace.activeLeaf.view.previewMode.renderer
-  const sections = renderer.sections
-  const embed = sections.find(section => section.el.querySelector('.markdown-embed'))
-  if (embed && !embed.el.querySelector('.markdown-embed strong')) {
-    renderer.previewEl.scrollTop = renderer.getSectionTop(embed)
-    renderer.onRender()
-  }
-  return sections.some(s => s.el.querySelector('[data-qmd-id="fig-flow"] .mermaid svg')) &&
-    sections.some(s => s.el.querySelector('[data-qmd-id="tbl-results"] table')) &&
-    sections.some(s => s.el.textContent.includes('实验室 统计')) &&
-    sections.some(s => s.el.querySelector('.markdown-embed strong')?.textContent === '方法说明')
+await until('阅读视图未显示 Mermaid 图形', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  const section = r.sections.find(s => s.el.querySelector('[data-qmd-id="fig-flow"]'))
+  if (!section) return false
+  r.previewEl.scrollTop = r.getSectionTop(section)
+  r.onRender()
+  return !!section.el.querySelector('.mermaid svg')
+})
+await until('阅读视图未显示列表表格或项目变量', () => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  return sections.some(s => s.el.querySelector('[data-qmd-id="tbl-results"] table')) && sections.some(s => s.el.textContent.includes('实验室 统计'))
+})
+await hoverReference(authoring, 'tbl-results')
+await until('列表表格的预览未保留表题、表头或合并单元格', () => {
+  const table = document.querySelector('.qmd-reference-preview table')
+  return table?.caption?.textContent === '表\u00a01: 样本数量' && getComputedStyle(table.caption).captionSide === 'bottom' &&
+    table.tHead.rows[0].cells[0].querySelector('strong')?.textContent === '组别' && table.tBodies[0].rows[1].cells[0].colSpan === 2
+})
+moveMouse(1, 1)
+await until('未加载 include 嵌入的笔记', () => {
+  const r = app.workspace.activeLeaf.view.previewMode.renderer
+  const section = r.sections.find(s => s.html.includes('piece.qmd'))
+  if (!section) return false
+  r.previewEl.scrollTop = r.getSectionTop(section)
+  r.onRender()
+  return section.el.querySelector('.markdown-embed strong')?.textContent === '方法说明'
 })
 await until('列表表题未显示在表格下方', () => {
   const renderer = app.workspace.activeLeaf.view.previewMode.renderer
@@ -358,17 +549,28 @@ assert.deepEqual(evaluate(() => {
     condition: sections.some(s => s.el.textContent.includes('打印版说明')),
     tabs: tabs.map(t => t.querySelector('[aria-selected="true"]').textContent),
     listing: [all('.qmd-filename')[0].textContent, all('.qmd-cell details')[0].open, all('.qmd-cell summary')[0].textContent],
-    lineNumber: all('[data-qmd-id="lst-script"] .qmd-line-number')[0].dataset.line,
+    foldedMarks: all('[data-qmd-id="lst-script"] pre :is(.qmd-line-number, .token)').length,
     widths: all('colgroup').at(-1).firstElementChild.style.width,
     icon: all('.qmd-block-callout-tip')[0].classList.contains('qmd-no-icon')
   }
 }), {
-  ref: '@Fig-flow', diagrams: [true, true], titles: ['数据处理流程', '节点关系', '拟合示例'],
-  table: ['样本数量', '组别', 2, 'right', '60%'],
+  ref: '图\u00a01', diagrams: [true, true], titles: ['图\u00a01: 数据处理流程', '图\u00a02: 节点关系', '列表\u00a01: 拟合示例'],
+  table: ['表\u00a01: 样本数量', '组别', 2, 'right', '60%'],
   rows: [[2, ['2fr', '1fr', '1fr'], '3'], [1, ['1fr'], '1']],
-  caption: '分组对照。', localImage: true, linkedImage: 'diagram.svg', keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
-  listing: ['fit.py', false, '展开代码'], lineNumber: '1', widths: '35%', icon: true
+  caption: '图\u00a03: 分组对照。', localImage: true, linkedImage: 'diagram.svg', keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
+  listing: ['fit.py', false, '展开代码'], foldedMarks: 0, widths: '35%', icon: true
 })
+evaluate(() => {
+  const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
+  const details = sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-id="lst-script"] details')))[0]
+  details.open = true
+  return true
+})
+await until('展开代码后没有显示语法高亮和行号', () =>
+  app.workspace.activeLeaf.view.previewMode.renderer.sections.some(s => {
+    const code = s.el.querySelector('[data-qmd-id="lst-script"] details[open] code')
+    return code?.querySelector('.qmd-line-number')?.dataset.line === '1' && !!code.querySelector('.token')
+  }))
 assert.deepEqual(evaluate(() => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
   sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-id="fig-first"] .qmd-zoom')))[0].click()
@@ -414,11 +616,28 @@ evaluate(() => {
 cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '[-@sample:' }))
 await until('引文补全没有显示项目书目中的键', () =>
   Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.textContent.includes('@sample:2026') && el.textContent.includes('/book/refs.bib')))
+assert.deepEqual(evaluate(async () => {
+  const suggest = app.workspace.editorSuggest.currentSuggest, context = suggest.context
+  const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
+  const matches = async query => (await suggest.getSuggestions({ ...context, query })).map(item => item.id)
+  try {
+    await tab.setControlValue('suggestLabels', false)
+    const citations = [await matches('fig-flow'), await matches('sample:2026')]
+    await tab.setControlValue('suggestCitations', false)
+    const disabled = suggest.onTrigger(context.editor.getCursor(), context.editor, context.file) === null
+    await tab.setControlValue('suggestLabels', true)
+    return [citations, disabled, (await matches('fig-flow')).includes('fig-flow'), await matches('sample:2026')]
+  } finally {
+    await tab.setControlValue('suggestLabels', true)
+    await tab.setControlValue('suggestCitations', true)
+  }
+}), [[[], ['sample:2026']], true, true, []])
 assert.equal(evaluate(async original => {
   const view = app.workspace.activeLeaf.view
   const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
   option.click()
   const inserted = view.editor.getLine(view.editor.lastLine())
+  app.workspace.editorSuggest.close()
   view.editor.setValue(original)
   await view.save()
   return inserted === '[-@sample:2026' && await app.vault.read(view.file) === original
@@ -433,18 +652,22 @@ assert.deepEqual(evaluate(() => {
   app.setting.open()
   try {
     const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
-    return tab.settingItems.filter(item =>
+    return tab.settingItems.flatMap(group => group.items).filter(item =>
       app.setting.searchIndex.search(item.name).some(group => group.tab === tab &&
         group.results.some(result => result.entry.definition.control?.key === item.control.key))
     ).map(item => item.control.key).sort()
   } finally { app.setting.close() }
-}), ['onSave', 'onType'])
+}), ['foldCode', 'numberReferences', 'onSave', 'onType', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
 const toggles = (values = []) => evaluate(async values => {
   app.setting.open()
   app.setting.openTabById('quarto-adapter')
   const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
-  const controls = [...tab.containerEl.querySelectorAll('.checkbox-container')]
-  if (controls.length !== 2) throw Error('格式化设置缺失')
+  const definitions = tab.settingItems.flatMap(group => group.items)
+  const rows = [...tab.containerEl.querySelectorAll('.setting-item')]
+  const controls = ['onSave', 'onType'].map(key => {
+    const name = definitions.find(item => item.control.key === key).name
+    return rows.find(row => row.querySelector('.setting-item-name')?.textContent === name).querySelector('.checkbox-container')
+  })
   const previous = controls.map(control => control.classList.contains('is-enabled'))
   for (const [i, value] of values.entries()) if (value !== previous[i]) controls[i].click()
   app.setting.close()
@@ -464,18 +687,16 @@ try {
     return e.getValue() === original + '继续输入'
   }, formatSource), true)
   toggles([true, false])
-  assert.equal(evaluate(async () => {
+  assert.deepEqual(evaluate(async original => {
     const v = app.workspace.activeLeaf.view
-    v.editor.replaceRange('正文', { line: v.editor.lastLine(), ch: 0 })
+    v.editor.setValue(original + '保存和撤销')
     await v.save()
-    return (await app.vault.read(v.file)).split('\n')[0]
-  }), tidyHeading)
-  assert.equal(evaluate(async () => {
-    const v = app.workspace.activeLeaf.view
+    const formatted = (await app.vault.read(v.file)).split('\n')[0]
     v.editor.undo()
+    const undone = v.editor.getLine(0)
     await v.save()
-    return (await app.vault.read(v.file)).split('\n')[0]
-  }), messyHeading)
+    return [formatted, undone, v.editor.getLine(0), (await app.vault.read(v.file)).split('\n')[0]]
+  }, formatSource), [tidyHeading, messyHeading, messyHeading, messyHeading])
   evaluate(() => {
     const e = app.workspace.activeLeaf.view.editor
     e.replaceRange('继续写', { line: e.lastLine(), ch: 0 })
@@ -557,19 +778,20 @@ try {
   })
   cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
   await until('输入右花括号后没有格式化标题', () => app.workspace.activeLeaf.view.editor.getValue() === '## 标题 {#sec-x}')
-  evaluate(() => {
+  evaluate(async () => {
     const e = app.workspace.activeLeaf.view.editor
     e.setValue('## 输入法    {#sec-ime')
     e.setCursor({ line: 0, ch: e.getLine(0).length })
     e.focus()
-    return true
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    return e.hasFocus()
   })
   cli('dev:cdp', 'method=Input.imeSetComposition', 'params=' + JSON.stringify({ text: '}', selectionStart: 1, selectionEnd: 1 }))
-  assert.equal(evaluate(async () => {
+  assert.deepEqual(evaluate(async () => {
     await new Promise(done => setTimeout(done, 150))
     const e = app.workspace.activeLeaf.view.editor
-    return e.cm.composing && e.getValue() === '## 输入法    {#sec-ime}'
-  }), true)
+    return [e.cm.composing, e.getValue()]
+  }), [true, '## 输入法    {#sec-ime}'])
   cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
   await until('输入法提交右花括号后没有整理标题', () =>
     app.workspace.activeLeaf.view.editor.getValue() === '## 输入法 {#sec-ime}')
@@ -578,7 +800,9 @@ try {
 }
 const large = scope + '/Large.qmd'
 const perf = evaluate(async large => {
-  const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。\n').join('\n')
+  const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。' +
+    (i === 0 ? '另见 @tbl-last 和 @eq-last。' : '') + '\n').join('\n') +
+    '\n| 组别 |\n|----|\n| 末行样本 |\n\n: 远处的表 {#tbl-last}\n\n$$z = 42$$ {#eq-last}\n'
   const start = performance.now()
   const file = await app.vault.create(large, source)
   while (app.metadataCache.getFileCache(file)?.headings?.length !== 1500) {
@@ -594,6 +818,24 @@ await until('长文没有通过后台解析器完成分页', () => {
   return r.lastText === r.text && r.sections.length >= 3000 &&
     r.sections.some(s => s.start.line === 5996 && s.html.includes('data-qmd-attrs')) &&
     !!r.sizerEl.querySelector('[data-qmd-id="sec-item-0"]')
+})
+const largeScroll = await hoverReference(large, 'tbl-last')
+await until('预览未显示长笔记末尾尚未挂载的表格', scroll => {
+  const root = app.workspace.activeLeaf.view.previewMode.renderer.previewEl
+  return !root.querySelector('[data-qmd-id="tbl-last"]') && Math.abs(root.scrollTop - scroll) < 1 &&
+    document.querySelector('.qmd-reference-preview td')?.textContent === '末行样本'
+}, largeScroll)
+moveMouse(1, 1)
+evaluate(() => {
+  const root = app.workspace.activeLeaf.view.previewMode.renderer.previewEl
+  root.querySelector('[data-qmd-ref="eq-last"]').focus()
+  return true
+})
+await until('键盘选中引用后未预览长笔记末尾的公式', () => {
+  const root = app.workspace.activeLeaf.view.previewMode.renderer.previewEl
+  const link = root.querySelector('[data-qmd-ref="eq-last"]')
+  const card = document.getElementById(link.getAttribute('aria-describedby'))
+  return !root.querySelector('[data-qmd-id="eq-last"]') && !!card?.querySelector('mjx-math')?.getAttribute('data-latex')?.includes('z = 42')
 })
 setMode(large, 'source')
 perf.editMs = evaluate(() => {
@@ -615,5 +857,34 @@ setMode(study, 'source')
 cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
 assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
+const languages = evaluate(async () => {
+  const get = Storage.prototype.getItem, system = Object.getOwnPropertyDescriptor(navigator, 'language')
+  const id = 'quarto-adapter', results = []
+  const reload = async () => { await app.plugins.disablePlugin(id); await app.plugins.enablePlugin(id) }
+  let preference, locale
+  try {
+    Storage.prototype.getItem = function(key) { return key === 'language' ? preference : get.call(this, key) }
+    Object.defineProperty(navigator, 'language', { configurable: true, get: () => locale })
+    for (const pair of [['en', 'zh-CN'], ['zh', 'en-US'], [null, 'zh-SG'], ['zh-TW', 'zh-CN'], [null, 'fr-FR']]) {
+      [preference, locale] = pair
+      await reload()
+      const names = ['new-qmd', 'go-to-label', 'format-qmd'].map(key => app.commands.commands[id + ':' + key].name.split(': ').at(-1))
+      const tab = app.setting.pluginTabs.find(tab => tab.id === id)
+      app.commands.executeCommandById(id + ':new-qmd')
+      const form = document.querySelector('form.qmd-new-note')
+      results.push([...names, tab.getSettingDefinitions()[0].heading, form.querySelector('button').textContent, form.querySelector('input').placeholder])
+      form.closest('.modal').querySelector('.modal-header-button, .modal-close-button').click()
+    }
+  } finally {
+    Storage.prototype.getItem = get
+    if (system) Object.defineProperty(navigator, 'language', system)
+    else delete navigator.language
+    await reload()
+  }
+  return results
+})
+const englishUI = ['New Quarto note', 'Go to Quarto label', 'Format current Quarto note', 'Editing', 'Create', 'Research note.qmd']
+const chineseUI = ['新建 Quarto 笔记', '跳转到 Quarto 标签', '格式化当前 Quarto 笔记', '编辑', '创建', '研究笔记.qmd']
+assert.deepEqual(languages, [englishUI, chineseUI, chineseUI, chineseUI, englishUI])
 assert.equal(cli('dev:errors'), 'No errors captured.')
-console.log('已验证三种格式化触发方式与撤销、预览与源码高亮、图表与布局、短代码、项目变量、文献补全、源码写回、原生索引、跳转和热重载。', perf)
+console.log('已验证中英文界面、设置、阅读编号、悬停与键盘预览、引用跳转、属性面板读写、格式化与撤销、源码高亮、图表布局、短代码、文献补全、原生索引和热重载。', perf)

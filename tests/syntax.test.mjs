@@ -4,8 +4,112 @@ import { test } from 'node:test'
 import { inlineParts, parseAttributes } from '../src/inline.ts'
 import { dimension, project, textStyle } from '../src/projection.ts'
 import { openBlockAttribute, parseDocument } from '../src/syntax.ts'
+import { resolveLanguage } from '../src/language.ts'
 
 const fixture = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8')
+
+test('界面语言优先使用 Obsidian 的选择，再按系统的文字和地区选择简体中文或英文', () => {
+  for (const locale of ['zh', 'zh-CN', 'zh_SG', 'zh-Hans', 'zh-Hans-TW', 'zh-TW', 'zh_HK', 'zh-MO', 'zh-Hant-CN'])
+    assert.equal(resolveLanguage(locale, 'en-US'), 'zh')
+  for (const locale of ['en', 'ja', 'fr'])
+    assert.equal(resolveLanguage(locale, 'zh-CN'), 'en')
+  for (const preference of [undefined, null, '', 'system', 'auto', 'default'])
+    assert.equal(resolveLanguage(preference, 'zh-CN'), 'zh')
+  assert.equal(resolveLanguage(undefined, 'zh-Hant'), 'zh')
+})
+
+test('阅读编号与前向、重复和省略前缀的引用一致，忽略代码示例、隐藏内容和无标签公式', () => {
+  const source = ['---', 'lang: zh-CN', '---', '[@Eq-second; -@eq-first] / @eq-second / @eq-missing.',
+    '$$x$$', '```markdown', '$$a$$ {#eq-fake}', '```', '::: {.content-hidden when-format="html"}',
+    '$$h$$ {#eq-hidden}', ':::', '$$a$$ {#eq-first}', '$$', '\\begin{aligned}x&=y\\end{aligned}', '$$ {#eq-second}'].join('\r\n')
+  const view = project(source)
+  assert.deepEqual([...view.doc.numbering.references.keys()], ['eq-first', 'eq-second'])
+  assert.deepEqual([...view.text.matchAll(/data-qmd-ref="([^"]+)"[^>]*>([^<]+)</g)].map(m => m.slice(1)),
+    [['eq-second', '式\u00a02'], ['eq-first', '1'], ['eq-second', '式\u00a02'], ['eq-missing', '@eq-missing']])
+  assert.equal(view.text.split('\n')[4], '$$x$$')
+  assert.equal(view.text.split('\n')[6], '$$a$$ {#eq-fake}')
+  assert.equal(view.text.split('\n').at(-1), '\\tag{2}$$')
+  assert.equal(view.offsets.length, source.split('\r\n').length)
+  const changed = project(source.replace('$$x$$', () => '$$x$$ {#eq-new}'))
+  assert.match(changed.text, /href="#eq-second">式\u00a03</)
+  assert.equal(changed.text.split('\n').at(-1), '\\tag{3}$$')
+  const raw = project(source, undefined, undefined, { numberReferences: false })
+  assert.match(raw.text, /href="#eq-second">@Eq-second</)
+  assert.doesNotMatch(raw.text, /\\tag\{/)
+  assert.equal(raw.source, source)
+})
+
+test('悬停预览按目标截取阅读内容，保留文档编号，排除隐藏目标和重复标签', () => {
+  const source = ['---', 'lang: zh-CN', '---', '## 样本 {#sec-model}', '', '见 @eq-b。', '',
+    '$$a$$ {#eq-a}', '', '::: {.callout-note collapse="true"}', '$$', 'b = a + 1', '$$ {#eq-b}', '',
+    ': 上表题 {#tbl-above}', '', '| X |', '|---|', '| 1 |', '', ':::', '',
+    '| Y |', '|---|', '| 2 |', '', ': 下表题 {#tbl-below}', '', '![样本](p.svg){#fig-data}', '',
+    '::: {.content-hidden when-format="html"}', '$$h$$ {#eq-hidden}', ':::', '',
+    '$$d$$ {#eq-dup}', '$$e$$ {#eq-dup}'].join('\r\n')
+  const view = project(source)
+  assert.equal(view.preview('eq-b'), '$$\nb = a + 1\n\\tag{2}$$')
+  assert.match(view.preview('sec-model'), /见 <a [^>]*>式\u00a02<\/a>。$/)
+  for (const [id, header, value] of [['tbl-above', 'X', '1'], ['tbl-below', 'Y', '2']]) {
+    const rows = view.preview(id).split('\n')
+    assert.ok(rows[0].startsWith('| ' + header) && rows[0].includes('data-qmd-table-caption='))
+    assert.deepEqual(rows.slice(1), ['|---|', '| ' + value + ' |'])
+  }
+  assert.match(view.preview('fig-data'), /^!\[样本\]\(p.svg\)<span data-qmd-figure=/)
+  for (const id of ['eq-hidden', 'eq-dup', 'eq-missing']) assert.equal(view.preview(id), undefined)
+  assert.equal(project(source, undefined, undefined, { numberReferences: false }).preview('eq-b'), '$$\nb = a + 1\n$$')
+  const disabled = project(source.replace('lang: zh-CN', 'format:\n  html:\n    crossrefs-hover: false'))
+  assert.equal(disabled.preview('eq-b'), undefined)
+  assert.equal(disabled.doc.numbering.references.get('eq-b').number, '2')
+})
+
+test('图、子图、表、定理和章节的标题与引用共用文档的语言和编号设置', () => {
+  const text = ['---', 'lang: en', 'number-sections: true', 'crossref:', '  fig-prefix: Fig.', '  fig-title: Illustration',
+    '  chapters: true', '---', '# Introduction {#sec-intro}', '## Data {#sec-data}', '::: {#fig-set layout-ncol=2}',
+    '', '![First](a.png){#fig-first}', '', '![Second](b.png){#fig-second}', '', 'Pair', ':::',
+    '::: {#thm-main}', '## Limit', '', 'Proof here.', ':::', '', '| A |', '|---|', '| B |', '', ': Values {#tbl-data}',
+    'See @fig-set, @fig-second, @tbl-data, @thm-main, @sec-data.'].join('\n')
+  const view = project(text)
+  assert.deepEqual([...view.doc.numbering.references].map(([id, ref]) => [id, ref.number]), [
+    ['sec-intro', '1'], ['sec-data', '1.1'], ['fig-set', '1.1'], ['fig-first', '1.1 (a)'], ['fig-second', '1.1 (b)'],
+    ['thm-main', '1.1'], ['tbl-data', '1.1']
+  ])
+  assert.match(view.text, /## 1\.1 Data/)
+  assert.match(view.text, /Illustration\u00a01\.1: Pair/)
+  assert.match(view.text, /Theorem\u00a01\.1 \(Limit\)/)
+  assert.match(view.text, /href="#fig-second">Fig\.\u00a01\.1 \(b\)</)
+  assert.equal(view.doc.numbering.references.get('fig-first').caption, '(a) ')
+  assert.equal(project('## Data {#sec-data}').doc.numbering.references.get('sec-data').number, '1')
+  const figures = project('---\ncrossref:\n  fig-title: Illustration\n---\n![A](a.png){#fig-a}\n\n@fig-a').doc.numbering.references
+  assert.equal(figures.get('fig-a').caption, 'Illustration\u00a01: ')
+  assert.equal(figures.get('fig-a').prefix, 'Figure')
+  const tabs = project('::: {.panel-tabset}\n## Tab\n### Topic {#sec-inside}\n:::\n\n## After {#sec-after}').doc.numbering.references
+  assert.equal(tabs.get('sec-inside').number, '0.1')
+  assert.equal(tabs.get('sec-after').number, '1')
+})
+
+test('保留作者指定的公式编号，并忽略 TeX 注释中的编号', () => {
+  const source = ['$$a=b\\tag{S1}$$ {#eq-special}', '', '$$', 'x=y % \\tag{example}', '$$ {#eq-next}', '', '@eq-special @eq-next'].join('\n')
+  const view = project(source)
+  assert.equal(view.text.split('\n')[0], '$$a=b\\tag{S1}$$')
+  assert.equal(view.text.split('\n')[4], '\\tag{2}$$')
+  assert.match(view.text, /href="#eq-special">Equation\u00a0S1</)
+  assert.match(view.text, /href="#eq-next">Equation\u00a02</)
+})
+
+test('阅读设置提供默认值，文档和代码单元显式指定的选项仍然生效', () => {
+  const prefs = { numberReferences: true, foldCode: true, zoomImages: true }
+  const source = ['```{r}', '#| include: false', '#| label: fig-hidden', '#| fig-cap: Hidden', 'hidden()', '```',
+    '![A](a.png){#fig-a}', '@fig-a'].join('\n')
+  const view = project(source, undefined, undefined, prefs)
+  assert.equal(view.doc.defaults['code-fold'], true)
+  assert.equal(view.doc.defaults.lightbox, true)
+  assert.doesNotMatch(view.text, /hidden\(\)|Hidden/)
+  assert.match(view.text, /Figure\u00a01</)
+  const overridden = project('---\nformat:\n  html:\n    code-fold: false\n    lightbox: false\ncrossref: false\n---\n' + source, undefined, undefined, prefs)
+  assert.equal(overridden.doc.defaults['code-fold'], false)
+  assert.equal(overridden.doc.defaults.lightbox, false)
+  assert.match(overridden.text, /href="#fig-a">@fig-a</)
+})
 
 test('保留原始行号，识别章节、插图、公式和计算单元', () => {
   const doc = parseDocument(fixture)
@@ -26,10 +130,10 @@ test('展示文本保留行数和原始 CRLF 偏移，代码保持静态', () =>
   assert.equal(view.source, source)
   const lines = view.text.split('\n')
   assert.equal(lines.length, source.split('\r\n').length)
-  assert.equal(lines[22], '$$')
+  assert.equal(lines[22], '\\tag{1}$$')
   assert.match(lines[8], /^> \[!note\]- /)
   assert.match(lines[12], /data-qmd-ref="sec-methods"/)
-  assert.equal(lines[26], '```qmd-cell-26-r')
+  assert.match(lines[26], /^```qmd-cell-26-r-[a-z0-9]+$/)
   assert.equal(lines[27], '#| label: fig-plot')
   assert.equal(source.slice(view.offsets[26], view.offsets[27] - 2), '```{r}')
 })
@@ -115,7 +219,7 @@ test('图表标题、属性、嵌套页签与原生任务列表', () => {
   assert.equal(view.doc.targets.get('tbl-values')[0].line, 9)
   assert.equal(view.doc.tableCaptions.get(9), 'Results')
   assert.match(view.text, /^> - \[ \] task$/m)
-  assert.match(view.text, /class="qmd-table-caption"/)
+  assert.match(view.text, /data-qmd-table-caption="9"/)
 })
 
 test('代码清单的属性顺序、引擎旧式命名与单行公式', () => {
@@ -123,7 +227,7 @@ test('代码清单的属性顺序、引擎旧式命名与单行公式', () => {
   const view = project(source)
   assert.equal(view.doc.targets.get('lst-a')[0].title, '例子')
   assert.equal(view.doc.targets.get('fig-old')[0].line, 3)
-  assert.equal(view.text.split('\n')[6], '$$a=b$$')
+  assert.equal(view.text.split('\n')[6], '$$a=b\\tag{1}$$')
   assert.match(view.text, /qmd-cell-0-python/)
 })
 
@@ -147,7 +251,7 @@ test('图形单元解析各自的 YAML 选项，首字母大写的引用指向�
   assert.equal(view.doc.cells.get(13).diagram, 'dot')
   assert.equal(view.doc.cells.get(19).diagram, undefined)
   assert.equal(view.doc.targets.has('fig-late'), false)
-  assert.match(view.text, /data-qmd-ref="fig-flow" href="#fig-flow">@Fig-flow</)
+  assert.match(view.text, /data-qmd-ref="fig-flow" href="#fig-flow">1<\/a>, <a[^>]+>Figure\u00a02</)
   assert.match(view.text, /data-qmd-ref="mov-Intro"/)
   assert.match(view.text, /\[@Author2024\]/)
 })
@@ -184,7 +288,7 @@ test('阅读视图识别嵌套 HTML 和元数据条件，未知配置保留说�
   const view = project(source)
   assert.match(view.text, /草稿/)
   assert.doesNotMatch(view.text, /公开|打印版/)
-  assert.match(view.text, /隐藏条件 · when-profile=dev/)
+  assert.match(view.text, /Hide when · when-profile=dev/)
   assert.equal(view.doc.divs.size, 3)
   assert.equal(view.text.split('\n').length, source.split('\n').length)
 })

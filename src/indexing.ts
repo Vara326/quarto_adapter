@@ -2,6 +2,7 @@ import { around } from 'monkey-around'
 import { iterateRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
 import { parseDocument, type Target } from './syntax'
 import { emptyRecord, resolvePath } from './metadata'
+import { label } from './language'
 
 type EachRef = (ref: Reference) => void
 type EachFileRef = (path: string, ref: Reference) => void
@@ -55,7 +56,7 @@ export class NoteIndex {
     const { vault, workspace } = plugin.app
     if (typeof host.computeMetadataAsync !== 'function' || !host.linkUpdaters ||
       typeof host.getLinkpathDest !== 'function' || typeof host.queueFileForLinkResolution !== 'function') {
-      new Notice('Quarto Adapter 无法连接此版本的 Obsidian 索引。')
+      new Notice(label('Quarto Adapter 无法连接此版本的 Obsidian 索引。', 'Quarto Adapter could not connect to this version of the Obsidian index.'))
       return
     }
     const entries = this.entries
@@ -248,7 +249,7 @@ export class NoteIndex {
           this.host.queueFileForLinkResolution(file)
           this.host.trigger('changed', file, text, cache)
         } catch (error) {
-          if (this.active && this.versions.has(file)) console.error('Quarto Adapter 索引失败', path, error)
+          if (this.active && this.versions.has(file)) console.error(label('Quarto Adapter 索引失败', 'Quarto Adapter could not index the file'), path, error)
         }
         if (performance.now() - lastYield > 16) {
           await new Promise<void>(resolve => window.setTimeout(resolve, 0))

@@ -1,5 +1,5 @@
 import { around } from 'monkey-around'
-import { MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, type Loc, type TAbstractFile } from 'obsidian'
+import { MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, type Loc, type MarkdownPostProcessorContext, type TAbstractFile } from 'obsidian'
 import { renderCell } from './cells'
 import { layoutBlock, tableWidths } from './layout'
 import { Lightboxes } from './lightbox'
@@ -7,12 +7,19 @@ import type { ProjectFiles } from './projects'
 import { scalar } from './metadata'
 import { isQmd } from './indexing'
 import { Navigation } from './navigation'
-import { dimension, inlineClasses, project, projectInline, textStyle, type Projection } from './projection'
+import { dimension, escapeHtml, inlineClasses, project, projectInline, textStyle, type Projection } from './projection'
 import { parseAttributes, readingVisibility, type Attributes } from './inline'
+import { label } from './language'
+import type { AdapterSettings } from './settings'
+import { ReferencePreviews } from './reference-preview'
 
-interface ParsedSections { sections: { pos: { start: Loc, end: Loc } }[] }
+interface ParsedSection { pos: { start: Loc, end: Loc }, html?: string }
+interface ParsedSections { sections: ParsedSection[] }
+interface ReadingContext extends MarkdownPostProcessorContext { containerEl?: HTMLElement }
 interface SectionRenderer {
-  owner: { path?: string }
+  owner: { path?: string, docId?: string }
+  sizerEl?: HTMLElement
+  lastText?: string | null
   text: string
   parseSync(): void
   parseAsync(): void
@@ -28,10 +35,25 @@ function mapLocation(loc: Loc, model: Projection, end: boolean) {
   loc.offset = model.offsets[loc.line] + col
 }
 
-function patchParser(proto: SectionRenderer, modelFor: (path: string, text: string) => Projection) {
+function markEquations(section: ParsedSection, model: Projection) {
+  if (!section.html?.includes('math-block')) return
+  const lines: number[] = []
+  for (let i = section.pos.start.line; i <= section.pos.end.line; i++) if (model.visibleEquations.has(i)) lines.push(i)
+  let index = 0
+  const html = section.html.replace(/<(?:div|span) class="math math-block"/g, opening => {
+    const line = lines[index++], attrs = model.doc.attributes.get(line)
+    if (!attrs) return opening
+    return opening + ' data-qmd-equation="' + line + '" data-qmd-source="' + escapeHtml(model.lines[line].slice(attrs.from)) + '"'
+  })
+  if (index === lines.length) section.html = html
+}
+
+function patchParser(proto: SectionRenderer, modelFor: (path: string, text: string) => Projection,
+  renderers: WeakMap<HTMLElement, SectionRenderer>) {
   const wrap = (parse: () => void) => function(this: SectionRenderer) {
     const path = this.owner?.path
     if (!path || !isQmd(path)) return parse.call(this)
+    if (this.sizerEl) renderers.set(this.sizerEl, this)
     let model: Projection
     const parser = new Proxy(this, {
       get(target, property): unknown {
@@ -41,6 +63,7 @@ function patchParser(proto: SectionRenderer, modelFor: (path: string, text: stri
         }
         if (property === 'parseFinish') return (_: string, result: ParsedSections) => {
           for (const section of result.sections) {
+            markEquations(section, model)
             mapLocation(section.pos.start, model, false)
             mapLocation(section.pos.end, model, true)
           }
@@ -80,7 +103,7 @@ function tabset(callout: HTMLElement, group?: TabGroup) {
   const children = Array.from(content.children)
   const first = children.find(el => /^H[1-6]$/.test(el.tagName))
   if (!first) return
-  const tabs = content.createDiv({ cls: 'qmd-tabs', attr: { role: 'tablist', 'aria-label': '选项卡' } })
+  const tabs = content.createDiv({ cls: 'qmd-tabs', attr: { role: 'tablist', 'aria-label': label('选项卡', 'Tabs') } })
   content.insertBefore(tabs, first)
   const panels: HTMLElement[] = [], buttons: HTMLButtonElement[] = []
   const select = (index: number) => {
@@ -129,14 +152,18 @@ function tabset(callout: HTMLElement, group?: TabGroup) {
   }
 }
 
-export function adaptReading(plugin: Plugin, navigation: Navigation, projects: ProjectFiles) {
+export function adaptReading(plugin: Plugin, navigation: Navigation, projects: ProjectFiles, settings: AdapterSettings) {
   const models = new Map<string, Projection>()
+  const renderers = new WeakMap<HTMLElement, SectionRenderer>()
   const tabGroups = new Map<string, TabGroup>()
   const lightboxes = new Lightboxes(plugin.app)
+  const previews = new ReferencePreviews(plugin.app, settings.values)
+  plugin.register(() => previews.close())
+  plugin.registerEvent(plugin.app.workspace.on('file-open', () => previews.close()))
   const modelFor = (path: string, source: string) => {
     let model = models.get(path)
     if (model?.source !== source) {
-      model = project(source, projects.forFile(path), path)
+      model = project(source, projects.forFile(path), path, settings.values)
       models.delete(path)
       models.set(path, model)
       if (models.size > 6) models.delete(models.keys().next().value!)
@@ -146,9 +173,15 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   const patched = new Set<SectionRenderer>()
   let active = true
   const views = () => plugin.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).filter(v => v instanceof MarkdownView)
-  plugin.register(projects.onChange(() => {
+  const refresh = (force = true) => {
+    previews.close()
     models.clear()
-    for (const view of views()) if (isQmd(view.file?.path)) view.previewMode.rerender(true)
+    for (const view of views()) if (isQmd(view.file?.path)) view.previewMode.rerender(force)
+  }
+  plugin.register(projects.onChange(refresh))
+  plugin.register(settings.onReadingChange(key => {
+    if (key === 'previewReferences') previews.close()
+    else refresh(false)
   }))
   const refreshDiagram = (file: TAbstractFile, oldPath?: string) => {
     if (!Array.from(models.values()).some(model => model.diagramFiles.has(file.path) || oldPath && model.diagramFiles.has(oldPath))) return
@@ -170,7 +203,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       const proto = Object.getPrototypeOf(renderer) as SectionRenderer
       if (patched.has(proto)) continue
       patched.add(proto)
-      const undo = patchParser(proto, modelFor)
+      const undo = patchParser(proto, modelFor, renderers)
       plugin.register(() => { undo(); for (const v of views()) if (isQmd(v.file?.path)) v.previewMode.rerender(true) })
       for (const v of views()) if (isQmd(v.file?.path)) v.previewMode.rerender(true)
     }
@@ -179,10 +212,20 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   plugin.registerEvent(plugin.app.workspace.on('layout-change', attach))
   plugin.registerEvent(plugin.app.workspace.on('active-leaf-change', attach))
   plugin.app.workspace.onLayoutReady(attach)
-  plugin.registerMarkdownPostProcessor(async (el, ctx) => {
+  plugin.registerMarkdownPostProcessor(async (el, ctx: ReadingContext) => {
     if (!isQmd(ctx.sourcePath)) return
-    const section = ctx.getSectionInfo(el)
-    const model = section ? modelFor(ctx.sourcePath, section.text) : models.get(ctx.sourcePath)
+    const container = el.closest<HTMLElement>('.qmd-reference-preview')
+    const preview = container && previews.models.get(container)
+    const currentModel = () => {
+      if (preview?.path === ctx.sourcePath) return preview.model
+      const renderer = ctx.containerEl && renderers.get(ctx.containerEl)
+      if (renderer && renderer.owner.docId === ctx.docId && renderer.owner.path === ctx.sourcePath && typeof renderer.lastText === 'string') {
+        return modelFor(ctx.sourcePath, renderer.lastText)
+      }
+      const section = ctx.getSectionInfo(el)
+      return section ? modelFor(ctx.sourcePath, section.text) : models.get(ctx.sourcePath)
+    }
+    const model = currentModel()
     if (!model) return
     const { doc } = model
     for (const code of el.querySelectorAll<HTMLElement>('pre > code[class*="language-qmd-cell-"]')) {
@@ -195,11 +238,12 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       const id = link.dataset.qmdRef!
       const local = doc.targets.get(id)
       link.title = local?.[0].title || id
+      if (!container) previews.attach(link, id, ctx.sourcePath, currentModel)
       link.onclick = event => {
         event.preventDefault()
         event.stopPropagation()
-        const latest = ctx.getSectionInfo(el)
-        const targets = latest ? modelFor(ctx.sourcePath, latest.text).doc.targets.get(id) : undefined
+        previews.close()
+        const targets = currentModel()?.doc.targets.get(id)
         navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, targets?.length === 1 ? targets[0].line : undefined)
       }
     }
@@ -230,6 +274,22 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       if (table) tableWidths(table, marker.dataset.qmdTableWidths)
       marker.remove()
     }
+    for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-table-caption]')) {
+      const line = Number(marker.dataset.qmdTableCaption)
+      const table = marker.closest('table')
+      const text = doc.tableCaptions.get(line)
+      if (!table || text === undefined) continue
+      const attrs = doc.attributes.get(line)?.data
+      applyAttributes(table, attrs)
+      const caption = table.createCaption()
+      caption.classList.add('qmd-table-caption')
+      caption.style.captionSide = (attrs?.values['tbl-cap-location'] ?? doc.defaults['tbl-cap-location'] ?? doc.defaults['cap-location']) === 'bottom' ? 'bottom' : 'top'
+      const child = new MarkdownRenderChild(caption)
+      ctx.addChild(child)
+      const prefix = doc.numbering?.references.get(attrs?.id ?? '')?.caption ?? ''
+      await MarkdownRenderer.render(plugin.app, escapeHtml(prefix) + projectInline(text, doc), caption, ctx.sourcePath, child)
+      marker.remove()
+    }
     for (const marker of el.querySelectorAll<HTMLElement>('[data-qmd-block]')) {
       const block = doc.divs.get(Number(marker.dataset.qmdBlock))
       const callout = marker.closest<HTMLElement>('.callout')
@@ -245,7 +305,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       }
       if (block.kind === 'panel-tabset') {
         const name = block.attributes.values.group
-        if (name) {
+        if (name && !container) {
           const key = ctx.sourcePath + '\n' + name
           const group = tabGroups.get(key) ?? { select: new Set() }
           tabGroups.set(key, group)
@@ -283,23 +343,24 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
         embed.setAttribute('alt', alt)
         embed.querySelector('img')?.setAttribute('alt', alt)
       }
-      if (image.caption) {
+      const ref = doc.numbering?.references.get(image.attributes?.id ?? '')
+      if (image.caption || ref) {
         const caption = figure.createEl('figcaption')
         const child = new MarkdownRenderChild(caption)
         ctx.addChild(child)
         if ((image.attributes?.values['fig-cap-location'] ?? doc.defaults['fig-cap-location']) === 'top') figure.prepend(caption)
-        await MarkdownRenderer.render(plugin.app, projectInline(image.caption, doc), caption, ctx.sourcePath, child)
+        const prefix = image.caption ? ref?.caption : ref?.title
+        await MarkdownRenderer.render(plugin.app, escapeHtml(prefix ?? '') + projectInline(image.caption, doc), caption, ctx.sourcePath, child)
       }
       const gallery = figure.closest<HTMLElement>('[data-qmd-gallery]')?.dataset.qmdGallery
-      if (gallery || image.attributes?.classes.includes('lightbox') || doc.defaults.lightbox === true) {
+      if (!container && !image.attributes?.classes.includes('nolightbox') && (gallery || image.attributes?.classes.includes('lightbox') || doc.defaults.lightbox === true)) {
         const description = image.attributes?.values.description || figure.querySelector('figcaption')?.textContent?.trim() || alt || ''
         lightboxes.attach(ctx, { line, figure, description }, embed, image.attributes?.values.group || gallery)
       }
       marker.remove()
     }
-    if (section && el.querySelector('.math-block')) {
-      const attrs = doc.attributes.get(section.lineEnd)
-      if (attrs) applyAttributes(el, attrs.data)
+    for (const math of el.querySelectorAll<HTMLElement>('.math-block[data-qmd-equation]')) {
+      applyAttributes(math, doc.attributes.get(Number(math.dataset.qmdEquation))?.data)
     }
   })
 }
