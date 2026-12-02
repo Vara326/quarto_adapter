@@ -15,7 +15,8 @@ If you use Obsidian to manage your notes and Quarto to write academic documents,
 - Open and edit `.qmd` files directly in Obsidian.
 - Work in Live Preview, Source mode, or Reading view.
 - Create Quarto notes from the context menu or the command palette.
-- Use Obsidian’s full-text search, outline, internal links, backlinks, and note embeds.
+- Use Obsidian’s full-text search, outline, internal links, backlinks, note embeds, and Properties sidebar.
+- The interface supports English and Simplified Chinese, following Obsidian’s language or the system language automatically.
 
 ### Quarto syntax
 
@@ -35,16 +36,18 @@ You can read these elements directly in Obsidian without rendering the document 
 
 ### Cross-references and citations
 
-- Cross-reference sections, figures, tables, and equations.
+- Cross-reference sections, figures, tables, equations, and more, with numbering and previews in Reading view.
 - Type `@` while editing to find and complete cross-reference labels.
 - Search for Quarto labels and jump to them from the command palette.
 - Autocomplete citations from the bibliography specified in your document or from entries in its `references` field.
+
+In the plugin settings, you can adjust reference and citation suggestions, numbering and previews, code folding, and image previews.
 
 ### Quarto formatting
 
 Run **Format current Quarto note** in the editor to format the entire `.qmd` offline with the bundled Panache formatter. Code blocks, including R and Python, keep their original text, cell options, and blank lines. If the plugin cannot reliably identify a code fence's boundaries, it keeps the original text. One undo restores the note.
 
-The plugin settings have two independent switches. Both are off by default.
+The two automatic formatting options can be enabled independently. Both are off by default.
 
 - **Format on save** writes your current text to disk first, including on autosave. When formatting finishes, the plugin saves the formatted text if you are still editing the same version. If the YAML front matter, a display equation, a code fence, or a Quarto fenced block is still open, it keeps the text as written.
 - **Format while typing** tidies spacing on a heading with attributes or a fenced block opener when you finish the closing `}` or press Enter at the end of the line. For example, `## Method    {#sec-method}` becomes `## Method {#sec-method}`. Pressing Enter after the closing `:::` formats the block you just finished.
@@ -66,7 +69,7 @@ Open **Settings → Community plugins → Browse**, search for **Quarto Adapter*
 
 After installing and enabling the plugin, click a `.qmd` file in your vault to start editing.
 
-To create a Quarto note, right-click a folder and choose **新建 Quarto 笔记** (“New Quarto note”), or run the same command from the command palette.
+To create a Quarto note, right-click a folder and choose **New Quarto note**, or run the same command from the command palette.
 
 If an `include`, `embed`, or `video` shortcode points to an HTTP or HTTPS URL, the plugin displays it as a link. Clicking the link opens the URL from the document in your browser.
 
