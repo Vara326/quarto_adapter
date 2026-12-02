@@ -18,6 +18,13 @@ interface OutlineView extends View {
   getHeadings(): HeadingCache[]
   requestUpdate(): void
 }
+interface PropertiesView extends View {
+  file: TFile | null
+  modifyingFile: TFile | null
+  isSupportedFile(file: TFile | null): boolean
+  saveFrontmatter(properties: Record<string, unknown>): void
+  onQuickPreview(file: TFile, text: string): void
+}
 interface HostVault extends Vault {
   generateFiles(files: AsyncIterable<TFile>, cached: boolean): AsyncGenerator<{ file: TFile, content: string }>
 }
@@ -119,6 +126,39 @@ function adaptSearch(view: SearchView, vault: Vault) {
   return () => { active = false; restoreQuery?.(); undoQueue(); undoResults() }
 }
 
+function adaptFileProperties(view: PropertiesView, vault: Vault) {
+  const undo = around(view, {
+    isSupportedFile: next => function(this: PropertiesView, file) {
+      return isQmd(file?.path) || next.call(this, file)
+    },
+    saveFrontmatter: next => function(this: PropertiesView, properties) {
+      const file = this.file
+      if (!file || !isQmd(file.path)) return next.call(this, properties)
+      if (file !== this.modifyingFile) return
+      const input = markdownInput(file)
+      const process: Vault['process'] = (_, transform, options) => vault.process(file, transform, options)
+      const scopedVault = Object.assign(Object.create(vault), { process })
+      const app = Object.assign(Object.create(this.app), { vault: scopedVault })
+      const owner: PropertiesView = Object.assign(Object.create(this), { file: input, modifyingFile: input, app })
+      return next.call(owner, properties)
+    }
+  })
+  let active = true
+  const file = view.file
+  if (file && isQmd(file.path)) {
+    view.modifyingFile = file
+    void vault.cachedRead(file).then(text => { if (active && file === view.file) view.onQuickPreview(file, text) })
+  }
+  return () => {
+    active = false
+    undo()
+    if (view.file && isQmd(view.file.path)) {
+      view.modifyingFile = null
+      view.onQuickPreview(view.file, '')
+    }
+  }
+}
+
 export function adaptNativeViews(plugin: Plugin) {
   const { workspace, metadataCache } = plugin.app
   adaptCli(plugin)
@@ -146,7 +186,7 @@ export function adaptNativeViews(plugin: Plugin) {
   let active = true
   const attach = () => {
     if (!active) return
-    const leaves = [...workspace.getLeavesOfType('search'), ...workspace.getLeavesOfType('outline')]
+    const leaves = ['search', 'outline', 'file-properties'].flatMap(type => workspace.getLeavesOfType(type))
     const live = new Set(leaves.map(leaf => leaf.view))
     for (const [view, undo] of attached) if (!live.has(view)) { undo(); attached.delete(view) }
     for (const leaf of leaves) {
@@ -161,6 +201,10 @@ export function adaptNativeViews(plugin: Plugin) {
           }
         }))
         outline.requestUpdate()
+      } else if (view.getViewType() === 'file-properties') {
+        const properties = view as PropertiesView
+        if (typeof properties.isSupportedFile === 'function' && typeof properties.saveFrontmatter === 'function' &&
+          typeof properties.onQuickPreview === 'function') attached.set(view, adaptFileProperties(properties, vault))
       } else {
         const search = view as SearchView
         if (typeof search.queue?.start === 'function' && typeof search.dom?.addResult === 'function') {
