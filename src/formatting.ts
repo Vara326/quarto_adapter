@@ -121,16 +121,18 @@ export function registerFormatting(plugin: Plugin, prefs: Preferences) {
         saved.set(this.cm, update.state.doc)
         return
       }
-      if (!prefs.onType || !isQmd(currentFile(this.cm)?.path) || this.cm.composing || update.transactions.length !== 1 ||
-        transaction.isUserEvent('input.type.compose') || !(transaction.isUserEvent('input.type') || transaction.annotation(Transaction.userEvent) === 'input') ||
-        update.startState.selection.ranges.length !== 1 || !update.startState.selection.main.empty) return
+      if (!prefs.onType || !isQmd(currentFile(this.cm)?.path) || this.cm.compositionStarted || update.transactions.length !== 1 ||
+        !(transaction.isUserEvent('input.type') || transaction.annotation(Transaction.userEvent) === 'input') ||
+        update.startState.selection.ranges.length !== 1) return
+      const composed = transaction.isUserEvent('input.type.compose')
+      if (!composed && !update.startState.selection.main.empty) return
       let completion: { pos: number, entered: boolean } | undefined
       let changes = 0
       update.changes.iterChanges((_from, _to, from, to, inserted) => {
         changes++
         const value = inserted.length <= 16 ? inserted.toString() : ''
-        if (value === '}') completion = { pos: to, entered: false }
-        if (/^\n[ \t]*$/.test(value)) completion = { pos: from, entered: true }
+        if (composed ? inserted.sliceString(Math.max(0, inserted.length - 1)) === '}' : value === '}') completion = { pos: to, entered: false }
+        if (!composed && /^\n[ \t]*$/.test(value)) completion = { pos: from, entered: true }
       })
       if (!completion || changes !== 1) return
       this.complete(completion.pos, completion.entered)
@@ -149,14 +151,9 @@ export function registerFormatting(plugin: Plugin, prefs: Preferences) {
     beforeinput(event, view) { if (!event.isComposing && event.inputType === 'insertText' && event.data === '}') typeOver(view) },
     compositionend(event, view) {
       if (!prefs.onType || !event.data?.endsWith('}')) return
-      const file = currentFile(view)
-      if (!isQmd(file?.path)) return
-      view.dom.ownerDocument.defaultView?.requestAnimationFrame(() => {
-        if (!active || !view.dom.isConnected || currentFile(view) !== file) return
-        const { doc, selection } = view.state, pos = selection.main.head
-        if (selection.ranges.length === 1 && selection.main.empty && pos >= event.data.length &&
-          doc.sliceString(pos - event.data.length, pos) === event.data) view.plugin(typing)?.complete(pos, false)
-      })
+      const { doc, selection } = view.state, pos = selection.main.head
+      if (selection.ranges.length === 1 && selection.main.empty && pos >= event.data.length &&
+        doc.sliceString(pos - event.data.length, pos) === event.data) view.plugin(typing)?.complete(pos, false)
     }
   })])
 }
