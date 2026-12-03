@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { openObsidian } from './obsidian-host.mjs'
 
-const vault = resolve(process.argv[2] ?? '.local/QuartoAdapterQA')
+await using host = await openObsidian(process.argv[2])
+const { cli, vault } = host
 const scope = 'qa-' + Date.now().toString(36)
-const cli = (...args) => execFileSync(process.platform === 'win32' ? 'Obsidian.com' : 'obsidian',
-  ['vault=' + basename(vault), ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true }).trim()
-assert.equal(resolve(cli('vault', 'info=path')), vault)
-cli('dev:debug', 'on')
-cli('dev:cdp', 'method=Page.bringToFront')
-const emulateFocus = enabled => cli('dev:cdp', 'method=Emulation.setFocusEmulationEnabled', 'params=' + JSON.stringify({ enabled }))
-emulateFocus(true)
-const evaluate = (fn, ...args) => {
-  const result = cli('eval', 'code=(async()=>JSON.stringify(await (' + fn.toString() + ')(...' + JSON.stringify(args) + ')))()')
+assert.equal(resolve(await cli('vault', 'info=path')), vault)
+await cli('dev:debug', 'on')
+const cdp = (method, params) => cli('dev:cdp', 'method=' + method, 'params=' + JSON.stringify(params))
+const emulateFocus = enabled => cdp('Emulation.setFocusEmulationEnabled', { enabled })
+const evaluate = async (fn, ...args) => {
+  const result = await cli('eval', 'code=(async()=>JSON.stringify(await (' + fn.toString() + ')(...' + JSON.stringify(args) + ')))()')
   if (!result.startsWith('=> ')) throw new Error(result)
   return JSON.parse(result.slice(3))
 }
@@ -27,39 +25,48 @@ const setOptions = options => evaluate(async options => {
   }
   return before
 }, options)
-const initialOptions = setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true })
-process.once('exit', () => { setOptions(initialOptions) })
-process.once('exit', () => {
-  try {
-    evaluate(async scope => {
-      const folder = app.vault.getFolderByPath(scope)
-      if (!folder) return false
-      if (folder.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')
-      await app.vault.trash(folder, false)
-      return true
-    }, scope)
-  } finally { emulateFocus(false) }
-})
-evaluate(async () => {
-  await new Promise(done => window.requestAnimationFrame(() => window.requestAnimationFrame(done)))
-  return true
-})
-cli('dev:errors', 'clear')
-const until = async (label, fn, ...args) => {
+let initialOptions
+await using cleanup = {
+  async [Symbol.asyncDispose]() {
+    try {
+      if (initialOptions) await setOptions(initialOptions)
+      await evaluate(async scope => {
+        const folder = app.vault.getFolderByPath(scope)
+        if (!folder) return true
+        if (folder.path !== scope || !/^qa-[a-z0-9]+$/.test(scope)) throw Error('测试目录不匹配')
+        await app.vault.trash(folder, false)
+        return true
+      }, scope)
+    } finally { await emulateFocus(false) }
+  }
+}
+await emulateFocus(true)
+initialOptions = await setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true })
+await cli('dev:errors', 'clear')
+const poll = async (label, check) => {
   for (let i = 0; i < 60; i++) {
-    const result = evaluate(fn, ...args)
+    const result = await check()
     if (result) return result
     await wait(100)
   }
   throw new Error(label)
 }
-const setMode = (file, mode, source = false) => evaluate(async (file, mode, source) => {
+const until = (label, fn, ...args) => poll(label, () => evaluate(fn, ...args))
+const editorFocused = path => until('编辑器未获得输入焦点或光标尚未就绪：' + path, path => {
+  const view = app.workspace.activeLeaf.view
+  if (view.file?.path !== path || view.getMode() !== 'source' || !view.editor.hasFocus()) return false
+  const cm = view.editor.cm, selection = cm.dom.ownerDocument.getSelection()
+  return !!selection?.isCollapsed && cm.contentDOM.contains(selection.anchorNode) &&
+    cm.posAtDOM(selection.anchorNode, selection.anchorOffset) === cm.state.selection.main.head
+}, path)
+const setMode = (file, mode, source = false) => until('测试笔记未打开到指定视图：' + file, async (file, mode, source) => {
   const leaf = app.workspace.getLeaf(false)
-  await leaf.openFile(app.vault.getFileByPath(file))
   await leaf.setViewState({ type: 'markdown', state: { file, mode, source }, active: true })
+  const current = leaf.getViewState().state
+  if (current?.file !== file || current.mode !== mode || mode === 'source' && !!current.source !== source) return false
   await app.workspace.revealLeaf(leaf)
   app.workspace.setActiveLeaf(leaf, { focus: true })
-  return leaf.view.getViewType()
+  return true
 }, file, mode, source)
 const readerReady = async path => until('阅读视图未绘制完成', path => {
   const view = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)?.view
@@ -68,24 +75,44 @@ const readerReady = async path => until('阅读视图未绘制完成', path => {
   r.onRender()
   return r.lastText === r.text && r.sections.length > 2 && r.sections.every(section => section.rendered)
 }, path)
-const moveMouse = (x, y) => cli('dev:cdp', 'method=Input.dispatchMouseEvent', 'params=' + JSON.stringify({ type: 'mouseMoved', x, y }))
-const hoverReference = async (path, id) => {
-  const point = await until('无法将鼠标移到引用 ' + id, (path, id) => {
-    const v = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path)?.view
-    const r = v?.previewMode.renderer, root = r?.previewEl
-    const selector = 'a[data-qmd-ref="' + CSS.escape(id) + '"]'
-    const link = root?.querySelector(selector)
-    if (!link) {
-      const section = r?.sections.find(s => s.el.querySelector(selector))
-      if (section) root.scrollTop = r.getSectionTop(section)
+const moveMouse = (x, y) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+const keyPress = async (key, code, windowsVirtualKeyCode, text) => {
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode, text })
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode })
+}
+const hoverElement = (selector, path) => poll('鼠标未命中 ' + selector, async () => {
+  const point = await evaluate((selector, path) => {
+    const view = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)?.view
+    const renderer = view?.previewMode.renderer
+    if (path && !renderer) return false
+    const root = renderer?.previewEl ?? document
+    const target = root.querySelector(selector)
+    if (!target) {
+      const section = renderer?.sections.find(s => s.el.querySelector(selector))
+      if (section) root.scrollTop = renderer.getSectionTop(section)
       return false
     }
-    link.scrollIntoView({ behavior: 'instant', block: 'center' })
-    const rect = link.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
-    return link.contains(link.ownerDocument.elementFromPoint(x, y)) && { x, y, scroll: root.scrollTop }
-  }, path, id)
-  moveMouse(point.x, point.y)
-  return point.scroll
+    if (path) target.scrollIntoView({ behavior: 'instant', block: 'center' })
+    const rect = target.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+    return target.contains(document.elementFromPoint(x, y)) && { x, y }
+  }, selector, path)
+  if (!point) return false
+  await moveMouse(point.x, point.y)
+  return evaluate((selector, path, point) => {
+    const target = document.elementFromPoint(point.x, point.y)?.closest(selector)
+    if (!target?.matches(':hover')) return false
+    if (!path) return true
+    const root = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)?.view.previewMode.renderer.previewEl
+    return !!root?.contains(target) && { scroll: root.scrollTop }
+  }, selector, path, point)
+})
+const hoverReference = async (path, id) => (await hoverElement('a[data-qmd-ref="' + id + '"]', path)).scroll
+const expectDisabledPreview = async (path, id) => {
+  await hoverReference(path, id)
+  await wait(400)
+  assert.deepEqual(await evaluate(id => [
+    !!document.querySelector('a[data-qmd-ref="' + CSS.escape(id) + '"]:hover'), !!document.querySelector('.qmd-reference-popover')
+  ], id), [true, false], '关闭预览后鼠标应停留在引用上且不显示浮窗')
 }
 const study = scope + '/Study.qmd', target = scope + '/Target.md', other = scope + '/Other.qmd'
 const diagram = readFileSync(new URL('./fixtures/diagram.svg', import.meta.url), 'utf8')
@@ -98,7 +125,7 @@ const original = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 
 const textToken = 'unique' + scope.slice(3)
 const otherId = 'sec-other-' + scope
 const content = original.replace('QuartoNeedle', textToken).replace('[[Target]]', '[[./Target]]').replaceAll('sec-other', otherId)
-assert.equal(evaluate(async (scope, content, otherId, diagram) => {
+assert.equal(await evaluate(async (scope, content, otherId, diagram) => {
   await app.vault.createFolder(scope)
   await app.vault.create(scope + '/Target.md', '[[./Study]]\n\n[普通笔记]{.underline}\n\n![[./Other.qmd]]')
   await app.vault.create(scope + '/Other.qmd', '# 开始\n\n正文\n\n## 另一节 {#' + otherId + '}\n\n另一段')
@@ -108,7 +135,7 @@ assert.equal(evaluate(async (scope, content, otherId, diagram) => {
   await app.vault.create(scope + '/Study.qmd', content)
   return true
 }, scope, content, otherId, diagram), true)
-evaluate(async study => {
+await evaluate(async study => {
   const leaf = app.workspace.getLeavesOfType('file-explorer')[0]
   await app.workspace.revealLeaf(leaf)
   await leaf.view.revealInFolder(app.vault.getFileByPath(study))
@@ -130,11 +157,11 @@ assert.deepEqual(fileTags.slice(0, 3), [['Quarto'], ['Quarto'], ['Quarto']])
 assert.ok(fileTags.slice(3).every(tags => !tags.includes('Quarto')))
 await until('原生双向链接索引未就绪', (study, target) =>
   app.metadataCache.resolvedLinks[study]?.[target] === 1 && app.metadataCache.resolvedLinks[target]?.[study] === 1, study, target)
-assert.deepEqual(JSON.parse(cli('search', 'query=' + textToken, 'path=' + scope, 'format=json')), [study])
-assert.equal(JSON.parse(cli('search:context', 'query=' + textToken, 'path=' + scope, 'format=json'))[0].matches[0].line, 7)
-assert.deepEqual(JSON.parse(cli('outline', 'path=' + study, 'format=json'))[0], { level: 1, heading: '方法', line: 5 })
-assert.equal(evaluate(study => app.vault.getFileByPath(study).extension, study), 'qmd')
-setMode(study, 'source')
+assert.deepEqual(JSON.parse(await cli('search', 'query=' + textToken, 'path=' + scope, 'format=json')), [study])
+assert.equal(JSON.parse(await cli('search:context', 'query=' + textToken, 'path=' + scope, 'format=json'))[0].matches[0].line, 7)
+assert.deepEqual(JSON.parse(await cli('outline', 'path=' + study, 'format=json'))[0], { level: 1, heading: '方法', line: 5 })
+assert.equal(await evaluate(study => app.vault.getFileByPath(study).extension, study), 'qmd')
+await setMode(study, 'source')
 await until('实时预览没有代码颜色或图片标题', path => {
   const leaf = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path)
   if (!leaf) return false
@@ -142,14 +169,14 @@ await until('实时预览没有代码颜色或图片标题', path => {
   const el = leaf.view.contentEl
   return !!el.querySelector('.qmd-token.number') && el.querySelectorAll('.qmd-editor-caption').length === 1 && !!el.querySelector('.math:not(.math-block) mjx-math')
 }, study)
-assert.equal(evaluate(() => {
+assert.equal(await evaluate(() => {
   const view = app.workspace.activeLeaf.view
   view.editor.setCursor({ line: 4, ch: 3 })
   return view.contentEl.querySelector('.cm-active.cm-line')?.textContent.includes('{#sec-methods}') ??
     view.contentEl.querySelector('.cm-content').textContent.includes('{#sec-methods}')
 }), true)
-setMode(study, 'source', true)
-assert.equal(evaluate(() => !app.workspace.activeLeaf.view.contentEl.querySelector('.cm-content .qmd-reference')), true)
+await setMode(study, 'source', true)
+assert.equal(await evaluate(() => !app.workspace.activeLeaf.view.contentEl.querySelector('.cm-content .qmd-reference')), true)
 const highlightFile = scope + '/Highlight.qmd'
 const highlightText = [
   '## 方法 {#sec-methods}', '参见 @sec-methods 和 [@smith2020]。', '',
@@ -157,9 +184,9 @@ const highlightText = [
   '```{r}', '#| label: fig-result', '#| echo: false', 'mean(c(1, 2)) # <1>', '```', '',
   '$$', '\\mathcal{V}(X,Y)=0 \\quad\\Longleftrightarrow\\quad X\\perp Y', '$$ {#eq-result}'
 ].join('\n')
-evaluate(async (file, text) => { await app.vault.create(file, text); return true }, highlightFile, highlightText)
-setMode(highlightFile, 'source')
-evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 0, ch: 6 }); return true })
+await evaluate(async (file, text) => { await app.vault.create(file, text); return true }, highlightFile, highlightText)
+await setMode(highlightFile, 'source')
+await evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 0, ch: 6 }); return true })
 await until('实时预览没有在编辑标题时显示标签颜色，或丢失了未编辑行的引用和快捷键', () => {
   const el = app.workspace.activeLeaf.view.contentEl
   const id = el.querySelector('.qmd-syntax-id')
@@ -168,13 +195,13 @@ await until('实时预览没有在编辑标题时显示标签颜色，或丢失�
     ref?.textContent === '@sec-methods' && getComputedStyle(ref).color === getComputedStyle(id).color &&
     el.querySelector('.qmd-syntax-citation')?.textContent === '@smith2020' && el.querySelector('.qmd-kbd')?.textContent === 'Ctrl+S'
 })
-evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 1, ch: 6 }); return true })
+await evaluate(() => { app.workspace.activeLeaf.view.editor.setCursor({ line: 1, ch: 6 }); return true })
 await until('光标移动后交叉引用没有切换为可编辑的着色原文', () => {
   const el = app.workspace.activeLeaf.view.contentEl
   return el.querySelector('.qmd-syntax-reference')?.textContent === '@sec-methods' &&
     !Array.from(el.querySelectorAll('.qmd-syntax-id')).some(id => id.textContent === '#sec-methods')
 })
-setMode(highlightFile, 'source', true)
+await setMode(highlightFile, 'source', true)
 await until('源码模式的标签、引文、结构标记或代码单元高亮缺失', () => {
   const el = app.workspace.activeLeaf.view.contentEl.querySelector('.cm-editor.qmd-editor')
   if (!el) return false
@@ -191,24 +218,24 @@ await until('源码模式的标签、引文、结构标记或代码单元高亮�
     has('shortcode', 'kbd') && has('engine', 'r') && has('property', 'label') && has('id', 'fig-result') && has('value', 'false') &&
     !!el.querySelector('.qmd-token.number') && !el.querySelector('a.qmd-reference')
 })
-evaluate(() => {
+await evaluate(() => {
   const editor = app.workspace.activeLeaf.view.editor
   editor.replaceRange('\n  .unnumbered', { line: 0, ch: editor.getLine(0).lastIndexOf('}') })
   return true
 })
 await until('换行后的标题属性没有重新着色', () =>
   Array.from(app.workspace.activeLeaf.view.contentEl.querySelectorAll('.qmd-syntax-class')).some(el => el.textContent === '.unnumbered'))
-evaluate(original => { app.workspace.activeLeaf.view.editor.setValue(original); return true }, highlightText)
-assert.equal(evaluate(async () => {
+await evaluate(original => { app.workspace.activeLeaf.view.editor.setValue(original); return true }, highlightText)
+assert.equal(await evaluate(async () => {
   const view = app.workspace.activeLeaf.view
   await view.save()
   return app.vault.read(view.file)
 }), highlightText)
-setMode(target, 'source', true)
-assert.equal(evaluate(() => !!app.workspace.activeLeaf.view.contentEl.querySelector('.qmd-editor, [class*="qmd-syntax-"]')), false)
-setMode(study, 'preview')
+await setMode(target, 'source', true)
+assert.equal(await evaluate(() => !!app.workspace.activeLeaf.view.contentEl.querySelector('.qmd-editor, [class*="qmd-syntax-"]')), false)
+await setMode(study, 'preview')
 await readerReady(study)
-assert.deepEqual(evaluate(async () => {
+assert.deepEqual(await evaluate(async () => {
   const view = app.workspace.activeLeaf.view, sections = view.previewMode.renderer.sections
   const all = selector => sections.flatMap(s => Array.from(s.el.querySelectorAll(selector)))
   const callout = all('.qmd-block-callout-note')[0]
@@ -223,20 +250,16 @@ assert.deepEqual(evaluate(async () => {
     all('strong').length > 0, all('em').length > 0, all('mark').length > 0, all('.qmd-underline')[0].textContent, all('sub')[0].textContent]
 }), [false, '图\u00a01: 样本分布', '40%', 'y = x^2\n\\tag{1}', 2, 'path:should-stay-code', 'true', 2, '表\u00a01: 样本量', true, true, true, '术语', '2'])
 await hoverReference(study, 'tbl-n')
-const tablePoint = await until('悬停在表格编号上时未显示表题、表头和数据', async () => {
-  await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+await until('悬停在表格编号上时未显示表题、表头和数据', () => {
   const table = document.querySelector('.qmd-reference-preview table')
-  if (table?.caption?.textContent !== '表\u00a01: 样本量' || table.tHead?.textContent.trim() !== 'n' || table.tBodies[0]?.textContent.trim() !== '2') return false
-  const rect = table.getBoundingClientRect()
-  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
-  return table.contains(document.elementFromPoint(x, y)) && [x, y]
+  return table?.caption?.textContent === '表\u00a01: 样本量' && table.tHead?.textContent.trim() === 'n' && table.tBodies[0]?.textContent.trim() === '2'
 })
-moveMouse(...tablePoint)
+await hoverElement('.qmd-reference-preview table')
 await wait(400)
-assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-preview table:hover')), true)
-moveMouse(1, 1)
+assert.equal(await evaluate(() => !!document.querySelector('.qmd-reference-preview table:hover')), true)
+await moveMouse(1, 1)
 await until('鼠标离开后表格预览未收起', () => !document.querySelector('.qmd-reference-popover'))
-assert.equal(evaluate(async () => {
+assert.equal(await evaluate(async () => {
   const view = app.workspace.activeLeaf.view
   await view.save()
   return app.vault.read(view.file)
@@ -248,9 +271,9 @@ const proofBody = ['# 协方差与独立性', '', '由 @eq-cov 和 [-@eq-moments
   '![示意图](diagram.svg){#fig-example}', '', '```{r}', '#| eval: false', 'rnorm(3)', '```', ''].join('\n')
 const proofText = ['---', 'type: 反例', 'status: 未验证', 'lang: zh-CN', 'aliases: [协方差示例]', 'tags: [协方差, 独立性]',
   'format:', '  html:', '    toc: true', '---', '', proofBody].join('\n')
-evaluate(async (path, source) => { await app.vault.create(path, source); return true }, proof, proofText)
-cli('command', 'id=properties:open-local')
-setMode(proof, 'preview')
+await evaluate(async (path, source) => { await app.vault.create(path, source); return true }, proof, proofText)
+await cli('command', 'id=properties:open-local')
+await setMode(proof, 'preview')
 await until('文件属性面板未读取 Quarto 笔记的属性', path => {
   const pane = app.workspace.getLeavesOfType('file-properties')[0]?.view
   if (pane?.file?.path !== path || pane.emptyStateEl.isShown()) return false
@@ -266,7 +289,7 @@ const proofState = () => evaluate(path => {
     anchors: all('.math-block[data-qmd-id]').map(el => el.dataset.qmdId),
     zoom: all('.qmd-zoom').length, fold: all('.qmd-cell details').length, code: all('code[data-language=r]')[0]?.textContent.trim() }
 }, proof)
-assert.deepEqual(proofState(), {
+assert.deepEqual(await proofState(), {
   refs: ['式\u00a01', '2', '式\u00a01'], labels: ['(1)', '(2)'], anchors: ['eq-cov', 'eq-moments'],
   zoom: 0, fold: 0, code: 'rnorm(3)'
 })
@@ -280,26 +303,63 @@ await until('多行公式预览未保留公式内容、编号、折叠状态或�
 await hoverReference(proof, 'eq-cov')
 await until('切换引用后浮窗仍显示上一个公式', () =>
   document.querySelectorAll('.qmd-reference-preview').length === 1 && document.querySelector('.qmd-reference-preview mjx-labels')?.textContent === '(1)')
-assert.equal(evaluate(async path => {
+assert.equal(await evaluate(async path => {
   const view = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path).view
   const root = view.previewMode.renderer.previewEl
   const link = root.querySelector('[data-qmd-ref="eq-cov"]')
   await app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter').setControlValue('previewReferences', false)
   return !!link && root.contains(link) && !document.querySelector('.qmd-reference-popover')
 }, proof), true, '关闭悬停预览时应收起浮窗并保留正在阅读的段落')
-moveMouse(1, 1)
-await hoverReference(proof, 'eq-moments')
-await wait(400)
-assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-popover')), false)
-setOptions({ previewReferences: true })
+await moveMouse(1, 1)
+await expectDisabledPreview(proof, 'eq-moments')
+await setOptions({ previewReferences: true })
 await hoverReference(proof, 'eq-cov')
 await until('重新启用悬停预览后已有链接未恢复', () => document.querySelector('.qmd-reference-preview mjx-labels')?.textContent === '(1)')
-evaluate(() => {
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+await keyPress('Escape', 'Escape', 27)
+await until('Esc 未关闭已显示的浮窗', () => !document.querySelector('.qmd-reference-popover'))
+await moveMouse(1, 1)
+assert.equal(await evaluate(() => {
+  const link = app.workspace.activeLeaf.view.previewMode.renderer.previewEl.querySelector('[data-qmd-ref="eq-cov"]')
+  link.focus()
+  return document.activeElement === link && !document.querySelector('.qmd-reference-popover')
+}), true)
+await keyPress('Escape', 'Escape', 27)
+await wait(400)
+assert.equal(await evaluate(() => !!document.querySelector('.qmd-reference-popover')), false, 'Esc 后待显示的浮窗仍然弹出')
+const vimFile = scope + '/Vim.md'
+const previousVim = await evaluate(async path => {
+  const previous = !!app.vault.getConfig('vimMode')
+  app.vault.setConfig('vimMode', true)
+  const file = await app.vault.create(path, 'ABCD'), leaf = app.workspace.getLeaf('split', 'vertical')
+  await leaf.openFile(file, { active: true, state: { mode: 'source' } })
+  leaf.view.editor.setCursor({ line: 0, ch: 1 })
+  leaf.view.editor.focus()
+  return previous
+}, vimFile)
+try {
+  await editorFocused(vimFile)
+  await keyPress('i', 'KeyI', 73, 'i')
+  await keyPress('q', 'KeyQ', 81, 'q')
+  await until('分栏编辑器未进入 Vim 插入模式', () => app.workspace.activeLeaf.view.editor.getValue() === 'AqBCD')
+  await hoverReference(proof, 'eq-cov')
+  await until('分栏悬停未打开公式预览', () => !!document.querySelector('.qmd-reference-preview mjx-math'))
+  await keyPress('Escape', 'Escape', 27)
+  await keyPress('x', 'KeyX', 88, 'x')
+  await until('阅读浮窗截走了另一个分栏的 Esc', () =>
+    !document.querySelector('.qmd-reference-popover') && app.workspace.activeLeaf.view.editor.getValue() === 'ABCD')
+} finally {
+  await evaluate((path, vim) => {
+    app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)?.detach()
+    app.vault.setConfig('vimMode', vim)
+    return true
+  }, vimFile, previousVim)
+}
+await evaluate(path => {
+  const leaf = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)
+  app.workspace.setActiveLeaf(leaf, { focus: true })
   return true
-})
-assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-preview')), false)
-evaluate(path => {
+}, proof)
+await evaluate(path => {
   const view = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view
   view.previewMode.renderer.sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-ref="eq-moments"]')))[0].click()
   return true
@@ -308,7 +368,7 @@ await until('点击数字引用未展开公式所在的折叠块', () => {
   const v = app.workspace.activeLeaf.view
   return v.previewMode?.renderer.sections.some(s => s.el.querySelector('.callout:not(.is-collapsed) .math-block[data-qmd-id="eq-moments"]'))
 })
-evaluate(() => {
+await evaluate(() => {
   const pane = app.workspace.getLeavesOfType('file-properties')[0].view
   const field = pane.contentEl.querySelector('[data-property-key="status"] [contenteditable=true]')
   field.focus()
@@ -322,7 +382,7 @@ await until('属性侧栏的修改未写回原始 Quarto 笔记', async (path, b
   const front = app.metadataCache.getFileCache(file)?.frontmatter
   return front?.status === '正确' && front.format.html.toc && front.tags.length === 2 && text.endsWith(body)
 }, proof, proofBody)
-evaluate(async path => {
+await evaluate(async path => {
   await app.vault.process(app.vault.getFileByPath(path), s => s.replace('status: 正确', 'status: 复核').replace('$$C(X,Y)=0$$', () => '$$z=0$$ {#eq-before}\n\n$$C(X,Y)=0$$'))
   return true
 }, proof)
@@ -333,7 +393,7 @@ await until('外部编辑后，侧栏属性或已有引用未随原稿更新', p
   return pane.metadataEditor.serialize().status === '复核' && r.sections.some(s => s.el.querySelector('[data-qmd-ref="eq-cov"]')?.textContent === '式\u00a02') &&
     r.sections.some(s => s.el.querySelector('[data-qmd-id="eq-moments"] mjx-labels')?.textContent === '(3)')
 }, proof)
-evaluate(async path => {
+await evaluate(async path => {
   await app.vault.process(app.vault.getFileByPath(path), text => text.replaceAll('eq-moments', 'eq-second-moment'))
   return true
 }, proof)
@@ -343,7 +403,7 @@ await until('重命名公式标签后定位点没有更新', path => {
   return r.sections.some(s => s.el.querySelector('.math-block[data-qmd-id="eq-second-moment"]')) &&
     !r.sections.some(s => s.el.querySelector('.math-block[data-qmd-id="eq-moments"]'))
 }, proof)
-const readingBefore = setOptions({ numberReferences: false, previewReferences: false, foldCode: true, zoomImages: true })
+const readingBefore = await setOptions({ numberReferences: false, previewReferences: false, foldCode: true, zoomImages: true })
 try {
   await until('阅读设置未更新已打开的页面', path => {
     const r = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.previewMode.renderer
@@ -352,24 +412,22 @@ try {
       r.sections.some(s => s.el.querySelector('.qmd-zoom')) && r.sections.some(s => s.el.querySelector('.qmd-cell details')) &&
       !r.sections.some(s => s.el.querySelector('.math-block mjx-labels'))
   }, proof)
-  moveMouse(1, 1)
-  await hoverReference(proof, 'eq-cov')
-  await wait(400)
-  assert.equal(evaluate(() => !!document.querySelector('.qmd-reference-popover')), false)
-  cli('plugin:reload', 'id=quarto-adapter')
-  assert.deepEqual(evaluate(() => {
+  await moveMouse(1, 1)
+  await expectDisabledPreview(proof, 'eq-cov')
+  await cli('plugin:reload', 'id=quarto-adapter')
+  assert.deepEqual(await evaluate(() => {
     const t = app.setting.pluginTabs.find(t => t.id === 'quarto-adapter')
     return [t.getControlValue('numberReferences'), t.getControlValue('previewReferences'), t.getControlValue('foldCode'), t.getControlValue('zoomImages')]
   }), [false, false, true, true])
-} finally { setOptions(readingBefore) }
-setMode(target, 'source')
+} finally { await setOptions(readingBefore) }
+await setMode(target, 'source')
 await until('切换为普通 Markdown 后侧栏仍显示上一份笔记的属性', path => {
   const v = app.workspace.getLeavesOfType('file-properties')[0].view
   return v.file?.path === path && !('status' in v.metadataEditor.serialize())
 }, target)
-setMode(study, 'preview')
+await setMode(study, 'preview')
 await readerReady(study)
-evaluate(async (study, content) => {
+await evaluate(async (study, content) => {
   await app.vault.modify(app.vault.getFileByPath(study), content.replace('width=40%', 'width=57%'))
   return true
 }, study, content)
@@ -378,33 +436,34 @@ await until('外部修改图片宽度后阅读视图未刷新', () => {
   r.onRender()
   return r.sizerEl.querySelector('figure')?.style.width === '57%'
 })
-evaluate(async (study, content) => { await app.vault.modify(app.vault.getFileByPath(study), content); return true }, study, content)
+await evaluate(async (study, content) => { await app.vault.modify(app.vault.getFileByPath(study), content); return true }, study, content)
 await until('图片未按原稿恢复', () => {
   const r = app.workspace.activeLeaf.view.previewMode.renderer
   r.onRender()
   return r.sizerEl.querySelector('figure')?.style.width === '40%'
 })
-evaluate(otherId => {
+await evaluate(otherId => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
   sections.flatMap(s => Array.from(s.el.querySelectorAll('a[data-qmd-ref="' + otherId + '"]')))[0].click()
   return true
 }, otherId)
 await until('跨文档引用未跳转', path => app.workspace.getActiveFile()?.path === path, other)
-setMode(study, 'source')
-evaluate(async (study, otherId) => { await app.workspace.openLinkText('./Other.qmd#' + otherId, study, false); return true }, study, otherId)
-assert.equal(evaluate(() => app.workspace.activeLeaf.view.editor.getCursor().line), 4)
-setMode(study, 'source')
-evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('outline')[0]); return true })
+await setMode(study, 'source')
+await evaluate(async (study, otherId) => { await app.workspace.openLinkText('./Other.qmd#' + otherId, study, false); return true }, study, otherId)
+await until('跨文档链接未定位到对应的编辑行', path =>
+  app.workspace.getActiveFile()?.path === path && app.workspace.activeLeaf.view.editor.getCursor().line === 4, other)
+await setMode(study, 'source')
+await evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('outline')[0]); return true })
 await until('原生大纲缺少章节', () => {
   const outline = app.workspace.getLeavesOfType('outline')[0]?.view
   return outline?.getHeadings?.().some(h => h.heading === '方法') ?? false
 })
-cli('search:open', 'query=' + textToken)
+await cli('search:open', 'query=' + textToken)
 await until('原生搜索没有正文摘要', (study, token) => {
   const view = app.workspace.getLeavesOfType('search')[0].view
   return view.dom.resultDomLookup.has(app.vault.getFileByPath(study)) && view.containerEl.textContent.includes(token)
 }, study, textToken)
-setMode(target, 'preview')
+await setMode(target, 'preview')
 await readerReady(target)
 await until('QMD 嵌入没有渲染为 Markdown', () => {
   const p = app.workspace.activeLeaf.view.previewMode, r = p.renderer
@@ -412,12 +471,12 @@ await until('QMD 嵌入没有渲染为 Markdown', () => {
   for (const child of p._children) child.previewMode?.renderer.onRender()
   return r.sections.some(s => s.el.querySelector('.markdown-embed')?.textContent.includes('另一段'))
 })
-assert.equal(evaluate(() => {
+assert.equal(await evaluate(() => {
   const view = app.workspace.activeLeaf.view
   return view.previewMode.renderer.sections.some(s => s.el.textContent.includes('[普通笔记]{.underline}')) &&
     !view.contentEl.querySelector('.qmd-underline')
 }), true)
-evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('backlink')[0]); return true })
+await evaluate(async () => { await app.workspace.revealLeaf(app.workspace.getLeavesOfType('backlink')[0]); return true })
 await until('原生反向链接侧栏没有 QMD 上下文', (target, study) => {
   const b = app.workspace.getLeavesOfType('backlink')[0]?.view.backlink
   if (!b) return false
@@ -425,9 +484,9 @@ await until('原生反向链接侧栏没有 QMD 上下文', (target, study) => {
   if (b.file?.path !== target) return false
   return b.backlinkDom.resultDomLookup.has(app.vault.getFileByPath(study))
 }, target, study)
-setMode(study, 'preview')
+await setMode(study, 'preview')
 await readerReady(study)
-evaluate(() => {
+await evaluate(() => {
   const view = app.workspace.activeLeaf.view
   const r = view.previewMode.renderer
   const s = r.sections.find(s => s.el.querySelector('.task-list-item-checkbox'))
@@ -438,7 +497,7 @@ evaluate(() => {
 })
 await until('阅读视图的任务写回改变了其他源码', async (study, expected) => (await app.vault.read(app.vault.getFileByPath(study))) === expected,
   study, content.replace('- [ ] 编辑这个任务', '- [x] 编辑这个任务'))
-setMode(study, 'source')
+await setMode(study, 'source')
 const temporary = scope + '/Transient.qmd'
 await evaluate(async path => {
   const file = await app.vault.create(path, '# 过渡 {#sec-old}')
@@ -447,10 +506,10 @@ await evaluate(async path => {
   return true
 }, temporary)
 await until('快速保存后索引未指向最后一次修改', path => app.metadataCache.getCache(path)?.headings?.[0]?.heading === '最终', temporary)
-setMode(temporary, 'source')
+await setMode(temporary, 'source')
 const editorLink = '.cm-content a.qmd-reference[href="#sec-new"]'
 await until('实时预览缺少本文引用', selector => !!app.workspace.activeLeaf.view.contentEl.querySelector(selector), editorLink)
-assert.equal(evaluate(selector => {
+assert.equal(await evaluate(selector => {
   const view = app.workspace.activeLeaf.view
   const link = view.contentEl.querySelector(selector)
   view.editor.setCursor({ line: 0, ch: 2 })
@@ -460,10 +519,10 @@ assert.equal(evaluate(selector => {
   return true
 }, editorLink), true, '移动光标或编辑其他行时替换了原有引用链接')
 await until('引用未跳到移位后的标题', () => app.workspace.activeLeaf.view.editor.getCursor().line === 5)
-setMode(study, 'source')
+await setMode(study, 'source')
 await evaluate(async path => { await app.vault.trash(app.vault.getFileByPath(path), false); return true }, temporary)
 await until('文件移走后仍有索引', path => !app.metadataCache.getCache(path) && !app.metadataCache.resolvedLinks[path], temporary)
-evaluate(async (scope, target) => {
+await evaluate(async (scope, target) => {
   const file = app.vault.getFileByPath(target)
   await app.fileManager.renameFile(file, scope + '/Renamed.md')
   return true
@@ -477,7 +536,7 @@ const authoringSource = readFileSync(new URL('./fixtures/Authoring.qmd', import.
   '```{dot}\n//| file: ../flow.dot\n//| fig-alt: 外部节点图\n```\n\n' +
   '```{#lst-script .python filename="fit.py" code-fold="true" code-summary="展开代码" code-line-numbers="true" lst-cap="拟合示例"}\nx = 1\n```\n\n' +
   '{{< include ../piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n\n参见 @tbl-results。\n'
-evaluate(async (book, authoring, source, diagram) => {
+await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.createFolder(book + '/part')
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
   await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
@@ -489,7 +548,7 @@ evaluate(async (book, authoring, source, diagram) => {
   await app.vault.create(authoring, source)
   return true
 }, book, authoring, authoringSource, diagram)
-setMode(authoring, 'preview')
+await setMode(authoring, 'preview')
 await readerReady(authoring)
 await until('阅读视图未显示 Mermaid 图形', () => {
   const r = app.workspace.activeLeaf.view.previewMode.renderer
@@ -509,7 +568,7 @@ await until('列表表格的预览未保留表题、表头或合并单元格', (
   return table?.caption?.textContent === '表\u00a01: 样本数量' && getComputedStyle(table.caption).captionSide === 'bottom' &&
     table.tHead.rows[0].cells[0].querySelector('strong')?.textContent === '组别' && table.tBodies[0].rows[1].cells[0].colSpan === 2
 })
-moveMouse(1, 1)
+await moveMouse(1, 1)
 await until('未加载 include 嵌入的笔记', () => {
   const r = app.workspace.activeLeaf.view.previewMode.renderer
   const section = r.sections.find(s => s.html.includes('piece.qmd'))
@@ -529,7 +588,7 @@ await until('列表表题未显示在表格下方', () => {
   const caption = table.caption.getBoundingClientRect(), body = table.tBodies[0].getBoundingClientRect()
   return caption.height > 0 && body.height > 0 && caption.top >= body.bottom - 1
 })
-assert.deepEqual(evaluate(() => {
+assert.deepEqual(await evaluate(() => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
   const all = selector => sections.flatMap(s => Array.from(s.el.querySelectorAll(selector)))
   const table = all('[data-qmd-id="tbl-results"] table')[0]
@@ -560,7 +619,7 @@ assert.deepEqual(evaluate(() => {
   caption: '图\u00a03: 分组对照。', localImage: true, linkedImage: 'diagram.svg', keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
   listing: ['fit.py', false, '展开代码'], foldedMarks: 0, widths: '35%', icon: true
 })
-evaluate(() => {
+await evaluate(() => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
   const details = sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-id="lst-script"] details')))[0]
   details.open = true
@@ -571,7 +630,7 @@ await until('展开代码后没有显示语法高亮和行号', () =>
     const code = s.el.querySelector('[data-qmd-id="lst-script"] details[open] code')
     return code?.querySelector('.qmd-line-number')?.dataset.line === '1' && !!code.querySelector('.token')
   }))
-assert.deepEqual(evaluate(() => {
+assert.deepEqual(await evaluate(() => {
   const sections = app.workspace.activeLeaf.view.previewMode.renderer.sections
   sections.flatMap(s => Array.from(s.el.querySelectorAll('[data-qmd-id="fig-first"] .qmd-zoom')))[0].click()
   const image = document.querySelector('.modal .qmd-lightbox-image')
@@ -581,9 +640,8 @@ assert.deepEqual(evaluate(() => {
   const second = image.alt
   return [first, second]
 }), ['第一组', '第二组'])
-cli('dev:cdp', 'method=Input.dispatchKeyEvent', 'params=' + JSON.stringify({ type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }))
-cli('dev:cdp', 'method=Input.dispatchKeyEvent', 'params=' + JSON.stringify({ type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }))
-evaluate(async (path, source) => {
+await keyPress('Escape', 'Escape', 27)
+await evaluate(async (path, source) => {
   await app.vault.modify(app.vault.getFileByPath(path), source.replace('callout-icon: false', 'callout-icon: true').replace('filename="fit.py"', 'filename="model.py"'))
   return true
 }, authoring, authoringSource)
@@ -593,30 +651,31 @@ await until('已打开的页面未更新 YAML 设置和清单属性', () => {
   return r.sections.some(s => s.el.querySelector('.qmd-filename')?.textContent === 'model.py') &&
     r.sections.some(s => s.el.querySelector('.qmd-block-callout-tip:not(.qmd-no-icon)'))
 })
-evaluate(async (path, source) => { await app.vault.modify(app.vault.getFileByPath(path), source); return true }, authoring, authoringSource)
-evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/flow.dot'), 'digraph { Modified -> Output }'); return true }, book)
+await evaluate(async (path, source) => { await app.vault.modify(app.vault.getFileByPath(path), source); return true }, authoring, authoringSource)
+await evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/flow.dot'), 'digraph { Modified -> Output }'); return true }, book)
 await until('外部 DOT 文件修改后图形未刷新', () => app.workspace.activeLeaf.view.previewMode.renderer.sections.some(
   s => Array.from(s.el.querySelectorAll('.qmd-diagram img')).some(img => decodeURIComponent(img.src).includes('Modified'))))
-evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/_variables.yml'), 'lab:\n  name: 数据实验室'); return true }, book)
+await evaluate(async book => { await app.vault.modify(app.vault.getFileByPath(book + '/_variables.yml'), 'lab:\n  name: 数据实验室'); return true }, book)
 await until('变量文件修改后正文未刷新', () =>
   app.workspace.activeLeaf.view.previewMode.renderer.sections.some(s => s.el.textContent.includes('数据实验室 统计')))
-evaluate(() => {
+await evaluate(() => {
   app.workspace.activeLeaf.view.previewMode.renderer.sections.flatMap(s => Array.from(s.el.querySelectorAll('a.qmd-resource')))[0].click()
   return true
 })
 await until('include 没有打开相对路径指向的文件', path => app.workspace.getActiveFile()?.path === path, other)
-setMode(authoring, 'source')
-evaluate(() => {
+await setMode(authoring, 'source')
+await evaluate(() => {
   const view = app.workspace.activeLeaf.view
   const line = view.editor.lastLine()
-  view.editor.focus()
   view.editor.setCursor({ line, ch: 0 })
+  view.editor.focus()
   return true
 })
-cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '[-@sample:' }))
+await editorFocused(authoring)
+await cdp('Input.insertText', { text: '[-@sample:' })
 await until('引文补全没有显示项目书目中的键', () =>
   Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.textContent.includes('@sample:2026') && el.textContent.includes('/book/refs.bib')))
-assert.deepEqual(evaluate(async () => {
+assert.deepEqual(await evaluate(async () => {
   const suggest = app.workspace.editorSuggest.currentSuggest, context = suggest.context
   const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
   const matches = async query => (await suggest.getSuggestions({ ...context, query })).map(item => item.id)
@@ -632,7 +691,7 @@ assert.deepEqual(evaluate(async () => {
     await tab.setControlValue('suggestCitations', true)
   }
 }), [[[], ['sample:2026']], true, true, []])
-assert.equal(evaluate(async original => {
+assert.equal(await evaluate(async original => {
   const view = app.workspace.activeLeaf.view
   const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
   option.click()
@@ -646,9 +705,9 @@ const formatFile = scope + '/Format.qmd'
 const messyHeading = '## 方法    {#sec-a}', tidyHeading = '## 方法 {#sec-a}'
 const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join('\n')
 const formatSource = [messyHeading, '', cell, '', '[[Target|别名]]', ''].join('\n')
-evaluate(async (path, text) => { await app.vault.create(path, text); return true }, formatFile, formatSource)
-setMode(formatFile, 'source', true)
-assert.deepEqual(evaluate(() => {
+await evaluate(async (path, text) => { await app.vault.create(path, text); return true }, formatFile, formatSource)
+await setMode(formatFile, 'source', true)
+assert.deepEqual(await evaluate(() => {
   app.setting.open()
   try {
     const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
@@ -673,21 +732,21 @@ const toggles = (values = []) => evaluate(async values => {
   app.setting.close()
   return previous
 }, values)
-const originalToggles = toggles([false, false])
+const originalToggles = await toggles([false, false])
 try {
-  cli('command', 'id=quarto-adapter:format-qmd')
+  await cli('command', 'id=quarto-adapter:format-qmd')
   await until('手动格式化未生效或更改了代码', expected => app.workspace.activeLeaf.view.editor.getValue() === expected,
     formatSource.replace(messyHeading, tidyHeading))
-  assert.equal(evaluate(() => { const e = app.workspace.activeLeaf.view.editor; e.undo(); return e.getValue() }), formatSource)
-  assert.equal(evaluate(async original => {
+  assert.equal(await evaluate(() => { const e = app.workspace.activeLeaf.view.editor; e.undo(); return e.getValue() }), formatSource)
+  assert.equal(await evaluate(async original => {
     const e = app.workspace.activeLeaf.view.editor
     app.commands.executeCommandById('quarto-adapter:format-qmd')
     e.replaceRange('继续输入', { line: e.lastLine(), ch: 0 })
     await new Promise(done => setTimeout(done, 150))
     return e.getValue() === original + '继续输入'
   }, formatSource), true)
-  toggles([true, false])
-  assert.deepEqual(evaluate(async original => {
+  await toggles([true, false])
+  assert.deepEqual(await evaluate(async original => {
     const v = app.workspace.activeLeaf.view
     v.editor.setValue(original + '保存和撤销')
     await v.save()
@@ -697,7 +756,7 @@ try {
     await v.save()
     return [formatted, undone, v.editor.getLine(0), (await app.vault.read(v.file)).split('\n')[0]]
   }, formatSource), [tidyHeading, messyHeading, messyHeading, messyHeading])
-  evaluate(() => {
+  await evaluate(() => {
     const e = app.workspace.activeLeaf.view.editor
     e.replaceRange('继续写', { line: e.lastLine(), ch: 0 })
     return true
@@ -707,7 +766,7 @@ try {
     return (await app.vault.read(v.file)).startsWith(heading + '\n') && v.editor.getLine(0) === heading
   }, tidyHeading)
   const whileSaving = formatSource + '第一版'
-  assert.deepEqual(evaluate(async source => {
+  assert.deepEqual(await evaluate(async source => {
     const view = app.workspace.activeLeaf.view, file = view.file
     const post = Worker.prototype.postMessage
     let release, saving, persisted
@@ -730,7 +789,7 @@ try {
     await saving
     return [persisted, view.editor.getValue(), await app.vault.adapter.read(file.path)]
   }, whileSaving), [whileSaving, whileSaving + '继续输入', whileSaving + '继续输入'])
-  assert.equal(evaluate(async (target, source, heading) => {
+  assert.equal(await evaluate(async (target, source, heading) => {
     const leaf = app.workspace.activeLeaf, view = leaf.view, file = view.file
     const other = app.vault.getFileByPath(target), previous = await app.vault.read(other)
     view.editor.setValue(source + '切换前的正文')
@@ -740,66 +799,74 @@ try {
     return (await app.vault.read(file)).startsWith(heading + '\n') &&
       (await app.vault.read(file)).endsWith('切换前的正文\n') && await app.vault.read(other) === previous
   }, study, formatSource, tidyHeading), true)
-  setMode(formatFile, 'source', true)
-  toggles([false, true])
+  await setMode(formatFile, 'source', true)
+  await toggles([false, true])
   const unfinished = '::::   {.callout-note   collapse="true"}'
-  evaluate((heading, block) => {
+  await evaluate((heading, block) => {
     const e = app.workspace.activeLeaf.view.editor
     e.setValue(heading + '\n\n' + block)
     e.setCursor({ line: 2, ch: block.length })
     e.focus()
     return true
   }, messyHeading, unfinished)
-  for (const type of ['keyDown', 'keyUp']) cli('dev:cdp', 'method=Input.dispatchKeyEvent',
-    'params=' + JSON.stringify({ type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }))
+  await editorFocused(formatFile)
+  await keyPress('Enter', 'Enter', 13, '\r')
   await until('回车后没有局部格式化刚写完的围栏', (heading, block) => {
     const e = app.workspace.activeLeaf.view.editor
     return e.getLine(0) === heading && e.getLine(2) === block && e.getCursor().line === 3
   }, messyHeading, ':::: {.callout-note collapse="true"}')
-  evaluate(heading => {
+  await evaluate(heading => {
     const e = app.workspace.activeLeaf.view.editor
     e.setValue([heading, '', '::::   {.callout-note}', '正文', '::::'].join('\n'))
     e.setCursor({ line: 4, ch: 4 })
     e.focus()
     return true
   }, messyHeading)
-  for (const type of ['keyDown', 'keyUp']) cli('dev:cdp', 'method=Input.dispatchKeyEvent',
-    'params=' + JSON.stringify({ type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) }))
+  await editorFocused(formatFile)
+  await keyPress('Enter', 'Enter', 13, '\r')
   await until('闭合围栏后没有只整理当前块', heading => {
     const e = app.workspace.activeLeaf.view.editor
     return e.getValue() === [heading, '', '::: {.callout-note}', '正文', ':::', ''].join('\n') && e.getCursor().line === 5
   }, messyHeading)
-  evaluate(() => {
+  await evaluate(() => {
     const e = app.workspace.activeLeaf.view.editor
     e.setValue('## 标题    {#sec-x')
     e.setCursor({ line: 0, ch: e.getLine(0).length })
     e.focus()
     return true
   })
-  cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
+  await editorFocused(formatFile)
+  await cdp('Input.insertText', { text: '}' })
   await until('输入右花括号后没有格式化标题', () => app.workspace.activeLeaf.view.editor.getValue() === '## 标题 {#sec-x}')
-  evaluate(async () => {
-    const e = app.workspace.activeLeaf.view.editor
-    e.setValue('## 输入法    {#sec-ime')
-    e.setCursor({ line: 0, ch: e.getLine(0).length })
-    e.focus()
-    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
-    return e.hasFocus()
-  })
-  cli('dev:cdp', 'method=Input.imeSetComposition', 'params=' + JSON.stringify({ text: '}', selectionStart: 1, selectionEnd: 1 }))
-  assert.deepEqual(evaluate(async () => {
-    await new Promise(done => setTimeout(done, 150))
-    const e = app.workspace.activeLeaf.view.editor
-    return [e.cm.composing, e.getValue()]
-  }), [true, '## 输入法    {#sec-ime}'])
-  cli('dev:cdp', 'method=Input.insertText', 'params=' + JSON.stringify({ text: '}' }))
-  await until('输入法提交右花括号后没有整理标题', () =>
-    app.workspace.activeLeaf.view.editor.getValue() === '## 输入法 {#sec-ime}')
+  for (const commit of ['}', '-new}', '']) {
+    await evaluate(() => {
+      const e = app.workspace.activeLeaf.view.editor
+      e.setValue('## 输入法    {#sec-ime\n\n## 另一行    {#sec-other}')
+      e.setCursor({ line: 0, ch: e.getLine(0).length })
+      e.focus()
+      return true
+    })
+    await editorFocused(formatFile)
+    await cdp('Input.imeSetComposition', { text: '}', selectionStart: 1, selectionEnd: 1 })
+    assert.deepEqual(await evaluate(async () => {
+      await new Promise(done => setTimeout(done, 150))
+      const e = app.workspace.activeLeaf.view.editor
+      e.cm.contentDOM.addEventListener('compositionend', () => e.setCursor({ line: 2, ch: e.getLine(2).length }), { once: true })
+      return [e.cm.composing, e.getLine(0)]
+    }), [true, '## 输入法    {#sec-ime}'])
+    if (commit) await cdp('Input.insertText', { text: commit })
+    else await cdp('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 })
+    await until('输入法结束后移动光标，整理了错误的标题', commit => {
+      const e = app.workspace.activeLeaf.view.editor
+      const first = commit ? '## 输入法 {#sec-ime' + commit : '## 输入法    {#sec-ime'
+      return !e.cm.composing && e.getValue() === first + '\n\n## 另一行    {#sec-other}' && e.getCursor().line === 2
+    }, commit)
+  }
 } finally {
-  toggles(originalToggles)
+  await toggles(originalToggles)
 }
 const large = scope + '/Large.qmd'
-const perf = evaluate(async large => {
+const perf = await evaluate(async large => {
   const source = Array.from({ length: 1500 }, (_, i) => '## 节 ' + i + ' {#sec-item-' + i + '}\n\n正文 **文字**，参见 @sec-item-0 和 $x$。' +
     (i === 0 ? '另见 @tbl-last 和 @eq-last。' : '') + '\n').join('\n') +
     '\n| 组别 |\n|----|\n| 末行样本 |\n\n: 远处的表 {#tbl-last}\n\n$$z = 42$$ {#eq-last}\n'
@@ -811,7 +878,7 @@ const perf = evaluate(async large => {
   }
   return { lines: source.split('\n').length, bytes: new TextEncoder().encode(source).byteLength, indexMs: Math.round(performance.now() - start) }
 }, large)
-setMode(large, 'preview')
+await setMode(large, 'preview')
 await until('长文没有通过后台解析器完成分页', () => {
   const r = app.workspace.activeLeaf.view.previewMode.renderer
   r.onRender()
@@ -825,8 +892,8 @@ await until('预览未显示长笔记末尾尚未挂载的表格', scroll => {
   return !root.querySelector('[data-qmd-id="tbl-last"]') && Math.abs(root.scrollTop - scroll) < 1 &&
     document.querySelector('.qmd-reference-preview td')?.textContent === '末行样本'
 }, largeScroll)
-moveMouse(1, 1)
-evaluate(() => {
+await moveMouse(1, 1)
+await evaluate(() => {
   const root = app.workspace.activeLeaf.view.previewMode.renderer.previewEl
   root.querySelector('[data-qmd-ref="eq-last"]').focus()
   return true
@@ -837,8 +904,8 @@ await until('键盘选中引用后未预览长笔记末尾的公式', () => {
   const card = document.getElementById(link.getAttribute('aria-describedby'))
   return !root.querySelector('[data-qmd-id="eq-last"]') && !!card?.querySelector('mjx-math')?.getAttribute('data-latex')?.includes('z = 42')
 })
-setMode(large, 'source')
-perf.editMs = evaluate(() => {
+await setMode(large, 'source')
+perf.editMs = await evaluate(() => {
   const editor = app.workspace.activeLeaf.view.editor
   const end = editor.lastLine(), start = performance.now()
   editor.replaceRange('末尾新增', { line: end, ch: 0 })
@@ -846,18 +913,18 @@ perf.editMs = evaluate(() => {
 })
 const firstSectionLink = '.cm-content a.qmd-reference[href="#sec-item-0"]'
 await until('长文编辑器尚未显示引用', selector => !!app.workspace.activeLeaf.view.contentEl.querySelector(selector), firstSectionLink)
-evaluate(selector => {
+await evaluate(selector => {
   const view = app.workspace.activeLeaf.view
   view.editor.replaceRange('\n', { line: 0, ch: 0 })
   view.contentEl.querySelector(selector).click()
   return true
 }, firstSectionLink)
 await until('长文编辑后立即点击引用未跳到新行', () => app.workspace.activeLeaf.view.editor.getCursor().line === 1)
-setMode(study, 'source')
-cli('plugin:reload', 'id=quarto-adapter')
+await setMode(study, 'source')
+await cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
-assert.equal(evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
-const languages = evaluate(async () => {
+assert.equal(await evaluate((study, scope) => app.metadataCache.getBacklinksForFile(app.vault.getFileByPath(scope + '/Renamed.md')).get(study)?.length ?? 0, study, scope), 1)
+const languages = await evaluate(async () => {
   const get = Storage.prototype.getItem, system = Object.getOwnPropertyDescriptor(navigator, 'language')
   const id = 'quarto-adapter', results = []
   const reload = async () => { await app.plugins.disablePlugin(id); await app.plugins.enablePlugin(id) }
@@ -886,5 +953,5 @@ const languages = evaluate(async () => {
 const englishUI = ['New Quarto note', 'Go to Quarto label', 'Format current Quarto note', 'Editing', 'Create', 'Research note.qmd']
 const chineseUI = ['新建 Quarto 笔记', '跳转到 Quarto 标签', '格式化当前 Quarto 笔记', '编辑', '创建', '研究笔记.qmd']
 assert.deepEqual(languages, [englishUI, chineseUI, chineseUI, chineseUI, englishUI])
-assert.equal(cli('dev:errors'), 'No errors captured.')
+assert.equal(await cli('dev:errors'), 'No errors captured.')
 console.log('已验证中英文界面、设置、阅读编号、悬停与键盘预览、引用跳转、属性面板读写、格式化与撤销、源码高亮、图表布局、短代码、文献补全、原生索引和热重载。', perf)
