@@ -17,6 +17,14 @@ class ReferencePopover extends ObsidianPopover {
     private model: Projection, private markdown: string, private path: string) {
     super(previews, link, 280)
     this.hoverEl.addClass('qmd-reference-popover')
+    link.ownerDocument.addEventListener('keydown', this.dismissOnEscape, true)
+  }
+
+  private dismissOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return
+    const path = event.composedPath()
+    if (path.includes(this.link) || path.includes(this.hoverEl)) event.stopPropagation()
+    this.hide()
   }
 
   onload() {
@@ -25,12 +33,6 @@ class ReferencePopover extends ObsidianPopover {
     this.link.setAttribute('aria-describedby', content.id)
     this.previews.models.set(content, { path: this.path, model: this.model })
     this.watchResize(this.hoverEl)
-    this.registerDomEvent(this.link.ownerDocument, 'keydown', event => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        this.hide()
-      }
-    }, true)
     const visibility = new IntersectionObserver(entries => {
       if (!entries[0]?.isIntersecting) this.hide()
     }, { root: this.link.ownerDocument })
@@ -55,6 +57,7 @@ class ReferencePopover extends ObsidianPopover {
   }
 
   onHide() {
+    this.link.ownerDocument.removeEventListener('keydown', this.dismissOnEscape, true)
     super.onHide()
     if (this.previews.current === this) this.previews.current = null
   }
