@@ -137,9 +137,9 @@ function adaptFileProperties(view: PropertiesView, vault: Vault) {
       if (file !== this.modifyingFile) return
       const input = markdownInput(file)
       const process: Vault['process'] = (_, transform, options) => vault.process(file, transform, options)
-      const scopedVault = Object.assign(Object.create(vault), { process })
-      const app = Object.assign(Object.create(this.app), { vault: scopedVault })
-      const owner: PropertiesView = Object.assign(Object.create(this), { file: input, modifyingFile: input, app })
+      const scopedVault = Object.assign(Object.create(vault) as Vault, { process })
+      const app = Object.assign(Object.create(this.app) as Plugin['app'], { vault: scopedVault })
+      const owner = Object.assign(Object.create(this) as PropertiesView, { file: input, modifyingFile: input, app })
       return next.call(owner, properties)
     }
   })

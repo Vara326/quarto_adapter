@@ -13,8 +13,7 @@ import { AdapterSettings } from './settings'
 
 export default class QuartoAdapter extends Plugin {
   async onload() {
-    const preference = window.localStorage.getItem('language')
-    setInterfaceLanguage(resolveLanguage(preference && getLanguage(), navigator.language))
+    setInterfaceLanguage(resolveLanguage(getLanguage(), navigator.language))
     const registry = (this.app as unknown as { viewRegistry?: { getTypeByExtension?(ext: string): string | undefined } }).viewRegistry
     const registered = registry?.getTypeByExtension?.('qmd')
     if (registered && registered !== 'markdown') throw new Error(label('另一个插件已为 .qmd 注册专用视图。', 'Another plugin has registered a dedicated view for .qmd files.'))

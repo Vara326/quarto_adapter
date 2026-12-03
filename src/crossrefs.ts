@@ -69,12 +69,16 @@ export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
     return [type.key, type] as const
   }))
   const counts = new Map<string, number>(), children = new Map<string, number>()
-  const sections = [0, 0, 0, 0, 0, 0]
+  const numberOffset = doc.defaults['number-offset']
+  const configuredOffsets: readonly unknown[] = Array.isArray(numberOffset) ? numberOffset : []
+  const offsets = Array.from({ length: 6 }, (_, i) => {
+    const offset = configuredOffsets[i]
+    return typeof offset === 'number' && Number.isSafeInteger(offset) ? offset : 0
+  })
+  const sections = [...offsets]
   const hasLevelOne = Array.from(doc.headings.values()).some(heading => heading.level === 1)
   const chapterNumber = () => options.chapters === true && options['chapters-alpha'] === true && sections[0] > 0 ?
     ordinal(sections[0], 'alpha A') : String(sections[0])
-  const offsets = Array.isArray(doc.defaults['number-offset']) ? doc.defaults['number-offset'] : []
-  for (let i = 0; i < sections.length; i++) if (Number.isSafeInteger(offsets[i])) sections[i] = offsets[i]
   const blocks: DivBlock[] = []
   const tabHeadingLevels = new Map<DivBlock, number>()
   const add = (id: string | undefined, kind: string, section?: string) => {
@@ -126,7 +130,7 @@ export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
     if (heading && !isBlockTitle && !attrs?.classes.includes('unnumbered')) {
       const depth = heading.level
       sections[depth - 1]++
-      for (let i = depth; i < sections.length; i++) sections[i] = Number.isSafeInteger(offsets[i]) ? offsets[i] : 0
+      for (let i = depth; i < sections.length; i++) sections[i] = offsets[i]
       if (depth === 1 && options.chapters === true) counts.clear()
       const number = [...(hasLevelOne ? [chapterNumber()] : []), ...sections.slice(1, depth)].join('.')
       if (doc.defaults['number-sections'] === true && depth <= Number(doc.defaults['number-depth'] ?? 6)) headings.set(line, number)

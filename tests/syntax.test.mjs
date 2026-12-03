@@ -87,6 +87,18 @@ test('图、子图、表、定理和章节的标题与引用共用文档的语�
   assert.equal(tabs.get('sec-after').number, '1')
 })
 
+test('章节编号使用安全整数偏移，并在上级章节切换时重置子章节', () => {
+  const view = project([
+    '---', 'number-sections: true', 'number-offset: [2, 3, "9", 1.5, 9007199254740992, -1]', '---',
+    '# First {#sec-first}', '## Topic {#sec-topic}', '### Detail {#sec-detail}',
+    '#### Step {#sec-step}', '##### Item {#sec-item}', '###### Remark {#sec-remark}',
+    '# Second {#sec-second}', '## Next {#sec-next}'
+  ].join('\n'))
+  const numbers = ['3', '3.4', '3.4.1', '3.4.1.1', '3.4.1.1.1', '3.4.1.1.1.0', '4', '4.4']
+  assert.deepEqual([...view.doc.numbering.headings.values()], numbers)
+  assert.deepEqual([...view.doc.numbering.references.values()].map(ref => ref.number), numbers)
+})
+
 test('保留作者指定的公式编号，并忽略 TeX 注释中的编号', () => {
   const source = ['$$a=b\\tag{S1}$$ {#eq-special}', '', '$$', 'x=y % \\tag{example}', '$$ {#eq-next}', '', '@eq-special @eq-next'].join('\n')
   const view = project(source)
