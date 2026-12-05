@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml'
+import { isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml'
 
 export type Metadata = Record<string, unknown>
 
@@ -10,16 +10,38 @@ export function mapping(value: unknown): Metadata {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Metadata : {}
 }
 
-export function yamlValue(source: string): unknown {
+type YamlIssue = (line: number, code: string) => void
+interface YamlFields { keys: ReadonlySet<string>, read: (key: string, source: string, line: number) => void }
+
+export function yamlValue(source: string, onIssue?: YamlIssue, fields?: YamlFields): unknown {
   try {
-    const document = parseDocument(source, { logLevel: 'silent' })
-    return document.errors.length ? undefined : document.toJS()
+    const lineCounter = fields && source.includes('@') ? new LineCounter() : undefined
+    const document = parseDocument(source, { logLevel: 'silent', lineCounter })
+    if (document.errors.length) {
+      if (onIssue) for (const error of document.errors) onIssue((error.linePos?.[0].line ?? 1) - 1, error.code)
+      return undefined
+    }
+    const result = document.toJS()
+    if (fields && lineCounter && isMap(document.contents)) for (const { key, value } of document.contents.items) {
+      if (!isScalar(key) || typeof key.value !== 'string' || !fields.keys.has(key.value)) continue
+      for (const part of isSeq(value) ? value.items : [value]) {
+        if (isScalar(part) && typeof part.value === 'string' && part.value.includes('@') && part.range && !part.tag) {
+          fields.read(key.value, source.slice(part.range[0], part.range[1]), lineCounter.linePos(part.range[0]).line - 1)
+        }
+      }
+    }
+    return result
   } catch {
+    onIssue?.(0, 'BAD_ALIAS')
     return undefined
   }
 }
 
-export function readYaml(source: string) { return mapping(yamlValue(source)) }
+export function readYaml(source: string, onIssue?: YamlIssue, fields?: YamlFields) {
+  const value = yamlValue(source, onIssue, fields)
+  if (value != null && (typeof value !== 'object' || Array.isArray(value))) onIssue?.(0, 'EXPECTED_MAP')
+  return mapping(value)
+}
 
 export function mergeMetadata(base: Metadata, extra: Metadata): Metadata {
   const result = Object.assign(emptyRecord<unknown>(), base)
@@ -52,7 +74,7 @@ export function resolvePath(sourcePath: string, relative: string, root?: string)
 }
 
 export function bibliographyPaths(value: unknown, source: string, root?: string): string[] {
-  return (Array.isArray(value) ? value : [value]).flatMap(path => typeof path === 'string' ? resolvePath(source, path, root) ?? [] : [])
+  return (Array.isArray(value) ? value : [value]).flatMap(path => typeof path === 'string' && path ? resolvePath(source, path, root) ?? path : [])
 }
 
 export function scalar(value: unknown): string | undefined {

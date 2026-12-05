@@ -41,7 +41,7 @@ await using cleanup = {
   }
 }
 await emulateFocus(true)
-initialOptions = await setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true })
+initialOptions = await setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true, autoDiagnostics: true })
 await cli('dev:errors', 'clear')
 const poll = async (label, check) => {
   for (let i = 0; i < 60; i++) {
@@ -716,7 +716,7 @@ assert.deepEqual(await evaluate(() => {
         group.results.some(result => result.entry.definition.control?.key === item.control.key))
     ).map(item => item.control.key).sort()
   } finally { app.setting.close() }
-}), ['foldCode', 'numberReferences', 'onSave', 'onType', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
+}), ['autoDiagnostics', 'foldCode', 'numberReferences', 'onSave', 'onType', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
 const toggles = (values = []) => evaluate(async values => {
   app.setting.open()
   app.setting.openTabById('quarto-adapter')
@@ -920,6 +920,101 @@ await evaluate(selector => {
   return true
 }, firstSectionLink)
 await until('长文编辑后立即点击引用未跳到新行', () => app.workspace.activeLeaf.view.editor.getCursor().line === 1)
+await until('长文诊断未完成或误报了有效引用', () => document.querySelector('.qmd-diagnostic-status')?.textContent === 'Quarto · 0')
+perf.diagnosticsAfterEditMs = await evaluate(async () => {
+  const editor = app.workspace.activeLeaf.view.editor, line = editor.lastLine()
+  const start = performance.now()
+  editor.replaceRange(' @eq-qa-large-missing', { line, ch: editor.getLine(line).length })
+  while (document.querySelector('.qmd-diagnostic-status')?.textContent !== 'Quarto · 1') {
+    if (performance.now() - start > 6000) throw Error('长文编辑后没有报告缺失引用')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  return Math.round(performance.now() - start)
+})
+const lintFile = book + '/part/Diagnostics.qmd'
+const lintText = ['## A {#sec-repeat}', '## B {#sec-repeat}', '', '参见 @eq-fix 和 @sec-flow。', '',
+  '[@sample:2026; @unknown]', '', '![本地图](fixed.svg)'].join('\n')
+await evaluate(async (path, source) => {
+  await app.vault.create(path, source)
+  return true
+}, lintFile, lintText)
+await setMode(lintFile, 'preview')
+await until('未主动报告文档问题', () => document.querySelector('.qmd-diagnostic-status')?.textContent === 'Quarto · 4')
+await evaluate(() => { document.querySelector('.qmd-diagnostic-status').click(); return true })
+await until('诊断未列出引用、图像及重复标签的两处定义', () => {
+  const rows = Array.from(document.querySelectorAll('.qmd-diagnostic-row'))
+  const locations = rows[0]?.querySelectorAll('.qmd-diagnostic-lines button')
+  if (rows.length !== 4 || locations?.length !== 2) return false
+  const rect = locations[1].getBoundingClientRect()
+  return locations[1].contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) &&
+    ['#sec-repeat', '@eq-fix', '@unknown', 'fixed.svg'].every(id => rows.some(row => row.textContent.includes(id)))
+})
+await evaluate(() => { document.querySelectorAll('.qmd-diagnostic-row .qmd-diagnostic-lines button')[1].click(); return true })
+await until('点击第二处定义未从阅读视图跳到正确原稿行', path => {
+  const view = app.workspace.activeLeaf.view
+  return view.file?.path === path && view.getMode() === 'source' && view.editor.getCursor().line === 1
+}, lintFile)
+await evaluate((path, source) => {
+  const view = app.workspace.activeLeaf.view
+  if (view.file.path !== path) return false
+  view.editor.setValue(source.replace('B {#sec-repeat}', 'B {#sec-fixed}') + '\n\n$$x$$ {#eq-fix}')
+  return true
+}, lintFile, lintText)
+await until('编辑后侧栏诊断没有更新', () => document.querySelectorAll('.qmd-diagnostic-row').length === 2 &&
+  document.querySelector('.qmd-diagnostic-status').textContent === 'Quarto · 2')
+await evaluate(async (book, diagram) => {
+  await app.vault.create(book + '/part/fixed.svg', diagram)
+  const bib = app.vault.getFileByPath(book + '/refs.bib')
+  await app.vault.append(bib, '\n@article{unknown, title={Added}}')
+  return true
+}, book, diagram)
+await until('补齐书目及图片后没有自动清除警告', () => !!document.querySelector('.qmd-diagnostic-ok'))
+await evaluate(async book => {
+  const file = app.vault.getFileByPath(book + '/part/Authoring.qmd')
+  await app.vault.process(file, text => text.replace('label: fig-flow', 'label: fig-revised').replace('#sec-flow', '#sec-changed'))
+  return true
+}, book)
+await until('其他章节的标签修改后未重新检查', () => !!document.querySelector('.qmd-diagnostic-message')?.textContent.includes('@sec-flow'))
+await evaluate(async book => {
+  const { vault, workspace } = app
+  const base = book + '/part/'
+  await vault.createFolder(base + 'fragments')
+  await vault.create(base + 'fragments/start.md', '{{< include end.md >}}')
+  await vault.create(base + 'end.md', '## Included {#sec-from-include}\n\n{{< include fragments/start.md >}}')
+  const editor = workspace.activeLeaf.view.editor
+  editor.setValue(editor.getValue() + '\n\n{{< include fragments/start.md >}}\n\nSee @sec-from-include and @eq-also-missing.')
+  return true
+}, book)
+await until('嵌套 include 没有按主文档目录解析标签', () => document.querySelectorAll('.qmd-diagnostic-row').length === 2 &&
+  document.querySelector('.qmd-diagnostic-list')?.textContent.includes('@eq-also-missing'))
+await evaluate(async book => {
+  const file = app.vault.getFileByPath(book + '/part/end.md')
+  await app.vault.modify(file, '## Replaced {#sec-replaced}')
+  return true
+}, book)
+await until('被包含的 Markdown 标签变更后没有更新', () => document.querySelectorAll('.qmd-diagnostic-row').length === 3 &&
+  document.querySelector('.qmd-diagnostic-list')?.textContent.includes('@sec-from-include'))
+await evaluate(async () => {
+  const view = app.workspace.activeLeaf.view
+  await view.save()
+  await app.vault.append(view.file, '\n\nExternal update @eq-external-edit.')
+  return true
+})
+await until('源码编辑器外的文件修改没有更新诊断', () => !!document.querySelector('.qmd-diagnostic-list')?.textContent.includes('@eq-external-edit'))
+await setOptions({ autoDiagnostics: false })
+await until('关闭自动诊断后仍展示旧结果', () => !document.querySelector('.qmd-diagnostic-row') && !!document.querySelector('.qmd-diagnostic-state + button'))
+await evaluate(() => app.commands.executeCommandById('quarto-adapter:show-diagnostics'))
+await until('手动命令未检查当前文档', () => !!document.querySelector('.qmd-diagnostic-message')?.textContent.includes('@sec-flow'))
+assert.ok(await evaluate(async () => {
+  app.vault.trigger('modify', app.workspace.getActiveFile())
+  await new Promise(resolve => setTimeout(resolve, 450))
+  return document.querySelectorAll('.qmd-diagnostic-row').length === 4
+}), '自动保存清除了刚运行的手动检查')
+await setOptions({ autoDiagnostics: true })
+await setMode(scope + '/Renamed.md', 'source')
+await until('普通 Markdown 显示了 Quarto 诊断', () => !document.querySelector('.qmd-diagnostic-status')?.getBoundingClientRect().width &&
+  !document.querySelector('.qmd-diagnostic-file'))
+await evaluate(() => { app.workspace.detachLeavesOfType('quarto-document-diagnostics'); return true })
 await setMode(study, 'source')
 await cli('plugin:reload', 'id=quarto-adapter')
 await until('重载后索引未恢复', study => app.metadataCache.getCache(study)?.headings?.[0]?.heading === '方法', study)
@@ -935,7 +1030,7 @@ const languages = await evaluate(async () => {
     for (const pair of [['en', 'zh-CN'], ['zh', 'en-US'], [null, 'zh-SG'], ['zh-TW', 'zh-CN'], [null, 'fr-FR']]) {
       [preference, locale] = pair
       await reload()
-      const names = ['new-qmd', 'go-to-label', 'format-qmd'].map(key => app.commands.commands[id + ':' + key].name.split(': ').at(-1))
+      const names = ['new-qmd', 'go-to-label', 'format-qmd', 'show-diagnostics'].map(key => app.commands.commands[id + ':' + key].name.split(': ').at(-1))
       const tab = app.setting.pluginTabs.find(tab => tab.id === id)
       app.commands.executeCommandById(id + ':new-qmd')
       const form = document.querySelector('form.qmd-new-note')
@@ -950,8 +1045,8 @@ const languages = await evaluate(async () => {
   }
   return results
 })
-const englishUI = ['New Quarto note', 'Go to Quarto label', 'Format current Quarto note', 'Editing', 'Create', 'Research note.qmd']
-const chineseUI = ['新建 Quarto 笔记', '跳转到 Quarto 标签', '格式化当前 Quarto 笔记', '编辑', '创建', '研究笔记.qmd']
+const englishUI = ['New Quarto note', 'Go to Quarto label', 'Format current Quarto note', 'Show Quarto document diagnostics', 'Editing', 'Create', 'Research note.qmd']
+const chineseUI = ['新建 Quarto 笔记', '跳转到 Quarto 标签', '格式化当前 Quarto 笔记', '显示 Quarto 文档诊断', '编辑', '创建', '研究笔记.qmd']
 assert.deepEqual(languages, [englishUI, chineseUI, chineseUI, chineseUI, englishUI])
 assert.equal(await cli('dev:errors'), 'No errors captured.')
-console.log('已验证中英文界面、设置、阅读编号、悬停与键盘预览、引用跳转、属性面板读写、格式化与撤销、源码高亮、图表布局、短代码、文献补全、原生索引和热重载。', perf)
+console.log('已验证文档诊断、中英文界面、设置、阅读编号、悬停与键盘预览、引用跳转、属性面板读写、格式化与撤销、源码高亮、图表布局、短代码、文献补全、原生索引和热重载。', perf)

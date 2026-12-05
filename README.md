@@ -43,6 +43,14 @@ You can read these elements directly in Obsidian without rendering the document 
 
 In the plugin settings, you can adjust reference and citation suggestions, numbering and previews, code folding, and image previews.
 
+### Document diagnostics
+
+When you open or edit a `.qmd` note, the plugin checks cross-references, duplicate labels, YAML syntax, and unclosed code fences, fenced divs, and display equations. It also checks local files used by images and the `include`, `embed`, and `video` shortcodes. If the document or project declares a bibliography, it checks citation keys in the text, captions, and `nocite`.
+
+The plugin looks up cross-references in the current note, Markdown files brought in with `include`, and indexed notes in the same Quarto project. Notes outside projects can reference one another.
+
+Click **Quarto** in the desktop status bar or run **Show Quarto document diagnostics** to see the results in the sidebar. Click a line number to jump to the source. You can also turn off automatic checks in the plugin settings and run a check from the sidebar when needed.
+
 ### Quarto formatting
 
 Run **Format current Quarto note** in the editor to format the entire `.qmd` offline with the bundled Panache formatter. Code blocks, including R and Python, keep their original text, cell options, and blank lines. If the plugin cannot reliably identify a code fence's boundaries, it keeps the original text. One undo restores the note.

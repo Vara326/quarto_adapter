@@ -1,14 +1,29 @@
-import { attributeList, conditionLabel, identifier, inlineParts, parseAttributes, type Attributes } from './inline.ts'
+import { attributeList, conditionLabel, exampleIndent, exampleMarker, identifier, inlineMatches, inlineParts, parseAttributes, type Attributes } from './inline.ts'
 import { bibliographyPaths, emptyRecord, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
-import { multilineShortcode } from './shortcodes.ts'
+import { multilineShortcode, shortcodeEnd, shortcodeView } from './shortcodes.ts'
 import { documentLanguage, label, type Language } from './language.ts'
 import { kindName, type ReadingNumbers } from './crossrefs.ts'
 
 export interface Target {
   id: string
   line: number
+  definitionLine: number
   title: string
   explicit: boolean
+  dynamicSubfigures?: true
+}
+
+export const subfigureParent = (id: string) => /^(fig-.+)-[1-9]\d*$/.exec(id)?.[1]
+
+export function hasSourceTarget<T extends Target>(targets: ReadonlyMap<string, Iterable<T>>, id: string, accept?: (target: T) => boolean) {
+  const exact = targets.get(id)
+  if (exact) {
+    if (!accept) return true
+    for (const target of exact) if (accept(target)) return true
+  }
+  const parent = subfigureParent(id)
+  if (parent) for (const target of targets.get(parent) ?? []) if (target.dynamicSubfigures && (!accept || accept(target))) return true
+  return false
 }
 
 export interface DivBlock {
@@ -31,10 +46,22 @@ export interface CodeCell {
   executable: boolean
   diagram?: 'mermaid' | 'dot'
   options: Record<string, string>
+  labelLine?: number
+  listingLabelLine?: number
+  subcaptions?: string[] | true
+}
+
+export interface SourceIssue {
+  kind: 'yaml' | 'unclosed-yaml' | 'unclosed-code' | 'unclosed-div' | 'unclosed-math' | 'extra-div'
+  line: number
+  value?: string
 }
 
 export interface QuartoDocument {
   unfinished: boolean
+  bodyStart: number
+  sourceIssues: SourceIssue[]
+  yamlReferences: { id: string, line: number, nocite: boolean }[]
   lines: string[]
   metadata: Metadata
   defaults: Metadata
@@ -45,6 +72,7 @@ export interface QuartoDocument {
   projectRoot?: string
   bibliographies: string[]
   crossrefKinds: Set<string>
+  exampleLabels: Set<string>
   targets: Map<string, Target[]>
   divs: Map<number, DivBlock>
   roots: DivBlock[]
@@ -57,6 +85,7 @@ export interface QuartoDocument {
   tableCaptions: Map<number, string>
   tableHeaders: Map<number, number | null>
   multilineShortcodes: Map<number, { source: string, end: number }>
+  includes: { path: string, line: number, code: boolean }[]
   wrappedAttributes: Map<number, { start: number, end: number, text: string }>
 }
 
@@ -64,7 +93,47 @@ export const cellOption = /^(\s*(?:#|\/\/|--|%%?|;)\|) ?(.*)$/
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const trailing = new RegExp('\\s*(' + attributeList.source + ')\\s*#*\\s*$', 'u')
 const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+const listMarker = /^( {0,3})(?:[-+*]|\d+[.)]|\((?:\d+|[a-z]|[ivxlcdm]+|#)\)|(?:[a-z]|[ivxlcdm]+|#)[.)])([ \t]+)/i
 const theoremKinds = new Set(['thm', 'lem', 'cor', 'prp', 'cnj', 'def', 'exm', 'exr', 'sol', 'rem'])
+const nocite = new Set(['nocite'])
+const cellCaptions = new Set(['fig-cap', 'fig-subcap', 'tbl-cap', 'lst-cap'])
+
+function listContent(lines: string[], start: number) {
+  const first = lines[start], trimmed = first.trimStart(), leading = first.length - trimmed.length
+  if (leading > 3 || first.startsWith('\t')) return
+  const example = exampleMarker.exec(trimmed)
+  const footnote = /^\[\^[^\]\s]+\]:[ \t]*/.exec(trimmed)
+  const definition = /^[:~][ \t]+/.exec(trimmed)
+  if (definition && trimmed[0] === ':') {
+    let before = start - 1, after = start + 1
+    while (before >= 0 && !lines[before].trim()) before--
+    while (after < lines.length && !lines[after].trim()) after++
+    if (trimmed.includes('#tbl-') || lines[before]?.includes('|') || lines[after]?.includes('|')) return
+  }
+  const marker = example ?? footnote ?? definition ?? listMarker.exec(first)
+  if (!marker) return
+  const prefix = (example || footnote || definition ? leading : 0) + marker[0].length
+  let indent = leading + (example ? exampleIndent(first.slice(prefix), lines[start + 1] ?? '', prefix, leading) : 4)
+  if (!example && !footnote && !definition) {
+    indent = 0
+    for (const char of marker[0]) indent += char === '\t' ? 4 - indent % 4 : 1
+  }
+  const content = [first.slice(prefix)]
+  let end = start
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]
+    if (!line.trim()) continue
+    let pos = 0, column = 0
+    while (column < indent && (line[pos] === ' ' || line[pos] === '\t')) {
+      column += line[pos++] === '\t' ? 4 - column % 4 : 1
+    }
+    if (column < indent) break
+    while (content.length < i - start) content.push('')
+    content.push(' '.repeat(column - indent) + line.slice(pos))
+    end = i
+  }
+  return { end, content, example: example?.[1] ?? example?.[2] }
+}
 
 export function endAttributes(text: string) {
   if (!text.includes('{') || !text.includes('}')) return undefined
@@ -162,38 +231,72 @@ export function formattingStructure(source: string): {
   return scanDocument(source, false)
 }
 
-function scanDocument(source: string, indexContent: boolean, project?: ProjectContext, path = ''): QuartoDocument {
+function scanDocument(source: string, indexContent: boolean, project?: ProjectContext, path = '', frontmatter = true): QuartoDocument {
   const lines = source.split(/\r\n?|\n/)
-  const front = lines[0]?.replace(/^\uFEFF/, '').trimEnd() === '---' ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line)) : -1
-  const local = indexContent && front >= 0 ? readYaml(lines.slice(1, front).join('\n')) : {}
+  const front = frontmatter && lines[0]?.replace(/^\uFEFF/, '').trimEnd() === '---' ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line)) : -1
+  const sourceIssues: SourceIssue[] = []
+  const yamlReferences: QuartoDocument['yamlReferences'] = []
+  const fields = (keys: ReadonlySet<string>, lineAt: (line: number) => number) => ({
+    keys, read(key: string, text: string, line: number) {
+      let newline = text.indexOf('\n')
+      for (const { match } of inlineMatches(text)) {
+        const id = match.groups!.id ?? match.groups!.bracedId
+        if (!id) continue
+        while (newline >= 0 && newline < match.index) { line++; newline = text.indexOf('\n', newline + 1) }
+        yamlReferences.push({ id, line: lineAt(line), nocite: key === 'nocite' })
+      }
+    }
+  })
+  const local = indexContent && front >= 0 ? readYaml(lines.slice(1, front).join('\n'), (line, value) => {
+    sourceIssues.push({ kind: 'yaml', line: Math.min(line + 1, front), value })
+  }, fields(nocite, line => line + 1)) : {}
   const metadata = project ? mergeMetadata(project.metadata, local) : local
   const html = mergeMetadata(mapping(mapping(project?.metadata.format).html), mapping(mapping(local.format).html))
   const defaults = { ...metadata, ...html }
   const language = documentLanguage(defaults.lang)
   const custom = mapping(metadata.crossref).custom
   const doc: QuartoDocument = {
-    unfinished: false, lines, metadata, defaults, language, equations: new Map(), variables: project?.variables ?? {}, projectRoot: project?.root,
+    unfinished: false, bodyStart: front + 1, sourceIssues, yamlReferences, lines, metadata, defaults, language, equations: new Map(), variables: project?.variables ?? {}, projectRoot: project?.root,
     bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
     crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
-    targets: new Map(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
+    targets: new Map(), exampleLabels: new Set(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
     attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map(), tableHeaders: new Map(),
-    multilineShortcodes: new Map(), wrappedAttributes: new Map()
+    multilineShortcodes: new Map(), includes: [], wrappedAttributes: new Map()
   }
   const pending: DivBlock[] = []
+  const recordInclude = (source: string, line: number, code: boolean) => {
+    if (!indexContent || !/^\{\{<\s*include\s/.test(source) || shortcodeEnd(source, 0) !== source.length) return
+    const view = shortcodeView(source, doc)
+    if (view.resource === 'include' && view.path) doc.includes.push({ path: view.path, line, code })
+  }
   const nextSuffix = new Map<string, number>()
-  const bookmark = (id: string, line: number, title: string, explicit = true) => {
+  const bookmark = (id: string, line: number, title: string, explicit = true, definitionLine = line) => {
     if (!id) return
-    const target = { id, line, title, explicit }
+    const wrapped = doc.wrappedAttributes.get(line)
+    if (wrapped && explicit) {
+      for (let i = line; i <= wrapped.end; i++) if (lines[i].includes('#' + id)) { definitionLine = i; break }
+    }
+    const target: Target = { id, line, title, explicit, definitionLine }
     const existing = doc.targets.get(id)
     if (existing) existing.push(target)
     else doc.targets.set(id, [target])
+    return target
   }
-  let code: { marker: string, cell: CodeCell, optionsOpen: boolean, optionLines: string[] } | undefined
+  let code: { marker: string, cell: CodeCell, optionsOpen: boolean, optionLines: { line: number, text: string }[] } | undefined
   const finishOptions = () => {
     if (!code?.optionsOpen) return
     code.optionsOpen = false
     if (!code.optionLines.length) return
-    for (const [key, value] of Object.entries(readYaml(code.optionLines.join('\n')))) {
+    const optionLines = code.optionLines
+    const options = readYaml(optionLines.map(option => option.text).join('\n'), (line, value) => {
+      sourceIssues.push({ kind: 'yaml', line: optionLines[Math.min(line, optionLines.length - 1)].line, value })
+    }, indexContent ? fields(cellCaptions, line => optionLines[line].line) : undefined)
+    if (options.label !== undefined) code.cell.labelLine = optionLines.find(option => /^(?:label|"label"|'label')\s*:/.test(option.text.trimStart()))?.line
+    if (options['lst-label'] !== undefined) code.cell.listingLabelLine = optionLines.find(option => /^(?:lst-label|"lst-label"|'lst-label')\s*:/.test(option.text.trimStart()))?.line
+    const captions = options['fig-subcap']
+    if (captions === true) code.cell.subcaptions = true
+    else if (Array.isArray(captions)) code.cell.subcaptions = captions.map(caption => scalar(caption) ?? '')
+    for (const [key, value] of Object.entries(options)) {
       const text = scalar(value)
       if (text !== undefined) code.cell.options[key] = text
     }
@@ -209,6 +312,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     }
     if (code) {
       doc.literals.add(i)
+      if (text.includes('{{<')) recordInclude(text.trim(), i, true)
       const closing = text.trimEnd().replace(/^ {0,3}/, '')
       if (closing.startsWith(code.marker) && /^(?:`+|~+)$/.test(closing)) {
         finishOptions()
@@ -217,7 +321,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       } else if (code.optionsOpen) {
         const m = cellOption.exec(text)
         if (m) {
-          code.optionLines.push(m[2])
+          code.optionLines.push({ line: i, text: m[2] })
           code.cell.bodyStart = i + 1
         } else if (text.trim()) finishOptions()
       }
@@ -230,7 +334,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       doc.equations.set(i, math)
       if (attrs) {
         doc.attributes.set(i, attrs)
-        bookmark(attrs.data.id, math, label('公式', 'Equation', language))
+        bookmark(attrs.data.id, math, label('公式', 'Equation', language), true, i)
       }
       math = -1
       continue
@@ -246,8 +350,37 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       continue
     }
     if (firstContent < 0 && text.trim()) firstContent = i
+    if (indexContent) {
+      const start = i, item = listContent(lines, i)
+      let content: string | undefined
+      if (item) {
+        if (item.example) doc.exampleLabels.add(item.example)
+        i = item.end
+        content = item.content.join('\n')
+      } else if (/^ {0,3}>/.test(text)) {
+        while (i + 1 < lines.length && /^ {0,3}>/.test(lines[i + 1])) i++
+        content = lines.slice(start, i + 1).join('\n').replace(/^ {0,3}>[ \t]?/gm, '')
+      }
+      if (content !== undefined) {
+        if (!/[{<@]|\$\$|:{3}|`{3}|~{3}|^(?: {4}|\t)/m.test(content)) continue
+        const inner = scanDocument(content, true, project, path, false)
+        for (const targets of inner.targets.values()) for (const target of targets) if (target.explicit) {
+          const nested = bookmark(target.id, start + target.line, target.title, true, start + target.definitionLine)
+          if (nested && target.dynamicSubfigures) nested.dynamicSubfigures = true
+        }
+        for (const example of inner.exampleLabels) doc.exampleLabels.add(example)
+        for (const line of inner.literals) doc.literals.add(start + line)
+        for (const ref of inner.yamlReferences) yamlReferences.push({ ...ref, line: start + ref.line })
+        for (const include of inner.includes) if (lines[start + include.line].trimStart().startsWith('{{<')) {
+          doc.includes.push({ ...include, line: start + include.line })
+        }
+        for (const [line, shortcode] of inner.multilineShortcodes) doc.multilineShortcodes.set(start + line, { source: shortcode.source, end: start + shortcode.end })
+        for (const issue of inner.sourceIssues) sourceIssues.push({ ...issue, line: start + issue.line })
+        continue
+      }
+    }
     const opener = fence.exec(text)
-    if (opener) {
+    if (opener && (opener[1][0] !== '`' || !opener[2].includes('`'))) {
       doc.literals.add(i)
       const info = opener[2].trim()
       const attrs = info.startsWith('{') ? parseAttributes(info) : null
@@ -278,6 +411,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     if (/^(?: {4}|\t)/.test(text)) { doc.literals.add(i); continue }
     if (/^ {0,3}\{\{\{?</.test(text)) {
       const shortcode = multilineShortcode(lines, i)
+      recordInclude(shortcode?.source ?? text.trim(), i, false)
       if (shortcode) {
         doc.multilineShortcodes.set(i, shortcode)
         while (i < shortcode.end) doc.literals.add(++i)
@@ -301,7 +435,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
           if (parent) parent.children.push(block)
           else doc.roots.push(block)
           bookmark(block.attributes.id, block.start, block.caption ?? blockTitle(block, language))
-        }
+        } else sourceIssues.push({ kind: 'extra-div', line: i })
         continue
       }
       const spec = div[2].replace(/\s+:{3,}$/, '')
@@ -329,7 +463,10 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       }
       continue
     }
-    const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(body)
+    const atx = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(body)
+    const underline = !atx && body.trim() && /^ {0,3}(=+|-+)[ \t]*$/.exec(lines[i + 1] ?? '')
+    const heading = atx ? { text: atx[2], level: atx[1].length } :
+      underline && !/^\s*(?:[<>|]|!\[|[:=-]{3})/.test(body) ? { text: body.trim(), level: underline[1][0] === '=' ? 1 : 2 } : undefined
     const captionText = imageCaption(body)
     const caption = /^(?:Table:|:)\s+(.+)$/i.exec(body)
     if (i > 0 && text.includes('|') && tableRule.test(text) && lines[i - 1].includes('|') && !doc.tableHeaders.has(i - 1)) {
@@ -349,8 +486,8 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     }
     if (captionText !== undefined) doc.images.set(i, { caption: captionText, attributes: attrs?.data })
     if (heading) {
-      const label = heading[2]
-      doc.headings.set(i, { text: label, level: heading[1].length })
+      const label = heading.text
+      doc.headings.set(i, heading)
       const parent = pending[pending.length - 1]
       if (parent && !parent.title && parent.titleLine === -1 &&
         (parent.kind.startsWith('callout-') || parent.kind === 'theorem') &&
@@ -369,7 +506,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     const blockAttrs = heading || captionText !== undefined || doc.tableCaptions.has(i) ? attrs : undefined
     if (blockAttrs) {
       doc.attributes.set(i, blockAttrs)
-      bookmark(blockAttrs.data.id, i, heading?.[2] ?? captionText ?? doc.tableCaptions.get(i) ?? body.trim().slice(0, 100))
+      bookmark(blockAttrs.data.id, i, heading?.text ?? captionText ?? doc.tableCaptions.get(i) ?? body.trim().slice(0, 100))
     }
     for (const part of parts) {
       if (part.attributes?.id && !(blockAttrs && part.to === text.trimEnd().length && blockAttrs.data.id === part.attributes.id)) {
@@ -378,9 +515,19 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     }
   }
   finishOptions()
-  doc.unfinished = !!(code || pending.length || math >= 0 || rawEnd || (front < 0 && /^\uFEFF?---[ \t]*$/.test(lines[0])))
+  const unclosedYaml = frontmatter && front < 0 && /^\uFEFF?---[ \t]*$/.test(lines[0])
+  doc.unfinished = !!(code || pending.length || math >= 0 || rawEnd || unclosedYaml)
+  if (unclosedYaml) sourceIssues.push({ kind: 'unclosed-yaml', line: 0 })
+  if (code) sourceIssues.push({ kind: 'unclosed-code', line: code.cell.start })
+  for (const block of pending) sourceIssues.push({ kind: 'unclosed-div', line: block.start })
+  if (math >= 0) sourceIssues.push({ kind: 'unclosed-math', line: math })
   for (const cell of doc.cells.values()) {
-    bookmark(cell.options.label, cell.start, cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? cell.language)
+    const target = bookmark(cell.options.label, cell.start, cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? cell.language, true, cell.labelLine)
+    if (target?.id.startsWith('fig-') && cell.subcaptions) {
+      if (cell.subcaptions === true) target.dynamicSubfigures = true
+      else cell.subcaptions.forEach((caption, i) => bookmark(target.id + '-' + (i + 1), cell.start, caption, true, cell.labelLine))
+    }
+    if (cell.executable) bookmark(cell.options['lst-label'], cell.start, cell.options['lst-cap'] ?? cell.language, true, cell.listingLabelLine)
   }
   return doc
 }

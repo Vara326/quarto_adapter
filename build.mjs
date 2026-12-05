@@ -23,7 +23,7 @@ await build({
   bundle: true,
   format: 'cjs',
   target: 'es2022',
-  external: ['obsidian', '@codemirror/*', '@lezer/*'],
+  external: ['obsidian', '@codemirror/*'],
   plugins: [{
     name: 'quarto-format-worker',
     setup(build) {

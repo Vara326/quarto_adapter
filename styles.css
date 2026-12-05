@@ -183,3 +183,36 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .qmd-editor .cm-line.HyperMD-math { background-color: var(--background-secondary); }
 .qmd-editor .cm-math.cm-formatting-math { color: var(--color-purple); }
 .qmd-editor .cm-math:is(.cm-tag, .cm-builtin, .cm-keyword):not(.cm-formatting-math) { color: var(--code-keyword); }
+
+.qmd-diagnostic-status,
+.qmd-diagnostics .qmd-diagnostic-message,
+.qmd-diagnostic-lines button {
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  height: auto;
+  padding: 0;
+  cursor: pointer;
+}
+.qmd-diagnostic-status, .qmd-diagnostic-state { display: inline-flex; align-items: center; gap: var(--size-4-2); }
+.qmd-diagnostic-status svg, .qmd-diagnostics svg { display: block; width: 1em; height: 1em; }
+.qmd-diagnostic-file { font-weight: var(--font-semibold); overflow-wrap: anywhere; }
+.qmd-diagnostic-state, .qmd-diagnostic-count { margin-block: var(--size-4-2); color: var(--text-muted); }
+.qmd-diagnostic-count, .qmd-diagnostic-lines { font-size: var(--font-ui-small); }
+.qmd-diagnostic-list { list-style: none; padding: 0; margin: 0 0 var(--size-4-3); }
+.qmd-diagnostic-row {
+  display: grid;
+  grid-template-columns: 1em minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--size-4-2);
+  padding-block: var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
+  overflow-wrap: anywhere;
+}
+.qmd-diagnostic-lines { display: flex; flex-wrap: wrap; gap: var(--size-4-2); margin-top: .25em; color: var(--text-muted); }
+.qmd-diagnostics .qmd-diagnostic-message { display: inline; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.qmd-diagnostics :is(.qmd-diagnostic-message, .qmd-diagnostic-lines button):hover { color: var(--text-accent); text-decoration: underline; }
+.qmd-diagnostic-error { color: var(--text-error); }
+.qmd-diagnostic-warning { color: var(--color-orange); }
+.qmd-diagnostic-ok { color: var(--color-green); }

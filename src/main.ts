@@ -10,6 +10,7 @@ import { registerFormatting } from './formatting'
 import { label, resolveLanguage, setInterfaceLanguage } from './language'
 import { mapping } from './metadata'
 import { AdapterSettings } from './settings'
+import { DocumentDiagnostics } from './diagnostics'
 
 export default class QuartoAdapter extends Plugin {
   async onload() {
@@ -30,6 +31,7 @@ export default class QuartoAdapter extends Plugin {
     navigation.start()
     adaptReading(this, navigation, projects, settings)
     this.registerEditorExtension(quartoEditor(navigation, projects))
+    new DocumentDiagnostics(this, projects, index, navigation, settings)
     registerFormatting(this, settings.values)
   }
 }

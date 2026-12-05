@@ -3,7 +3,7 @@ import { EditorSuggest, FuzzySuggestModal, MarkdownView, Notice, parseLinktext, 
   type Editor, type EditorPosition, type EditorSuggestContext, type Workspace } from 'obsidian'
 import { isQmd, NoteIndex, type Destination } from './indexing'
 import type { ProjectFiles } from './projects'
-import { resolvePath } from './metadata'
+import { resolvePath, type ProjectContext } from './metadata'
 import { Bibliographies } from './citations'
 import { parseDocument, type QuartoDocument } from './syntax'
 import { label } from './language'
@@ -22,10 +22,9 @@ class DestinationPicker extends FuzzySuggestModal<Destination> {
 interface ReferenceItem { id: string, title: string, path: string }
 
 class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
-  private bibliography: Bibliographies
-  constructor(plugin: Plugin, private index: NoteIndex, private prefs: Preferences, private document: (editor: Editor, file: TFile) => QuartoDocument) {
+  constructor(plugin: Plugin, private index: NoteIndex, private prefs: Preferences, private bibliography: Bibliographies,
+    private document: (editor: Editor, file: TFile) => QuartoDocument) {
     super(plugin.app)
-    this.bibliography = new Bibliographies(plugin.app.vault)
   }
   onTrigger(cursor: EditorPosition, editor: Editor, file: TFile | null) {
     if (!file || !isQmd(file.path) || !this.prefs.suggestLabels && !this.prefs.suggestCitations) return null
@@ -51,13 +50,16 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
 }
 
 export class Navigation {
-  readonly editorDocuments = new WeakMap<Editor, { path: string, doc: QuartoDocument }>()
-  constructor(private plugin: Plugin, private index: NoteIndex, private projects: ProjectFiles, private prefs: Preferences) {}
+  readonly editorDocuments = new WeakMap<Editor, { path: string, source: string, context: ProjectContext, doc: QuartoDocument }>()
+  readonly bibliography: Bibliographies
+  constructor(private plugin: Plugin, private index: NoteIndex, private projects: ProjectFiles, private prefs: Preferences) {
+    this.bibliography = new Bibliographies(plugin.app.vault)
+  }
 
   start() {
     const { plugin, index } = this
     const go = this.go.bind(this)
-    plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, this.prefs, (editor, file) => {
+    plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, this.prefs, this.bibliography, (editor, file) => {
       const active = this.editorDocuments.get(editor)
       return active?.path === file.path ? active.doc : parseDocument(editor.getValue(), this.projects.forFile(file.path), file.path)
     }))

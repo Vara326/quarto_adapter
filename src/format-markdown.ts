@@ -1,14 +1,20 @@
 import { TreeFragment, type Tree } from '@lezer/common'
-import { parser, type Line } from '@lezer/markdown'
+import { parser, type BlockContext, type Line } from '@lezer/markdown'
+import { exampleIndent, exampleMarker } from './inline.ts'
 
 const definition = /^(?:\[\^[^\]\s]+\]:[ \t]*|[:~][ \t]+)/
-const orderedItem = /^(?:\((?:[a-z]|[ivxlcdm]+|\d+|#|@[\w-]*)\)|(?:[a-z]|[ivxlcdm]+|#)[.)])[ \t]+/i
+const orderedItem = /^(?:\((?:[a-z]|[ivxlcdm]+|\d+|#)\)|(?:[a-z]|[ivxlcdm]+|#)[.)])[ \t]+/i
 
-function pandocMarker(line: Line) {
+function pandocMarker(line: Line, context?: BlockContext) {
   if (line.indent - line.baseIndent >= 4) return
   const text = line.text.slice(line.pos)
   const marker = definition.exec(text)
   if (marker) return { length: marker[0].length, indent: 4 }
+  const example = exampleMarker.exec(text)
+  if (example) {
+    const length = example[0].length
+    return { length, indent: exampleIndent(text.slice(length), context?.peekLine() ?? '', line.countIndent(line.pos + length), line.indent) }
+  }
   const item = orderedItem.exec(text)
   if (item) return { length: item[0].length, indent: line.countIndent(line.pos + item[0].length) - line.indent }
 }
@@ -30,7 +36,7 @@ export const markdown = parser.configure({
     name: 'PandocItem', before: 'LinkReference',
     endLeaf: (_context, line) => !!pandocMarker(line),
     parse(context, line) {
-      const marker = pandocMarker(line)
+      const marker = pandocMarker(line, context)
       if (!marker) return false
       context.startComposite('PandocItem', line.pos, marker.indent + line.indent - line.baseIndent)
       line.moveBase(line.pos + marker.length)
@@ -50,6 +56,8 @@ export const markdown = parser.configure({
 })
 
 let previous: { body: string, tree: Tree } | undefined
+
+export function clearDocumentTree() { previous = undefined }
 
 export function documentTree(body: string) {
   if (previous?.body === body) return previous.tree

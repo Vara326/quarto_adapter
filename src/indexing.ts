@@ -1,6 +1,6 @@
 import { around } from 'monkey-around'
 import { iterateRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
-import { parseDocument, type Target } from './syntax'
+import { hasSourceTarget, parseDocument, type Target } from './syntax'
 import { emptyRecord, resolvePath } from './metadata'
 import { label } from './language'
 
@@ -30,6 +30,7 @@ interface HostCache extends MetadataCache {
 }
 
 export interface Destination extends Target { file: TFile }
+type TargetListener = (file: TFile, before: Destination[], after: Destination[]) => void
 
 export function isQmd(path: string | undefined) {
   return !!path && /\.qmd$/i.test(path)
@@ -38,6 +39,7 @@ export function isQmd(path: string | undefined) {
 export class NoteIndex {
   private entries = new Map<TFile, { cache: CachedMetadata, targets: Destination[], relativeLinks: Set<string> }>()
   private byId = new Map<string, Set<Destination>>()
+  private targetListeners = new Set<TargetListener>()
   private pending = new Set<TFile>()
   private versions = new WeakMap<TFile, number>()
   private revision = 0
@@ -155,6 +157,15 @@ export class NoteIndex {
     return local.length ? local : matches
   }
 
+  hasTargetElsewhere(id: string, source: TFile, inScope: (path: string) => boolean) {
+    return hasSourceTarget(this.byId, id, target => target.file !== source && inScope(target.file.path))
+  }
+
+  onTargetsChanged(listener: TargetListener) {
+    this.targetListeners.add(listener)
+    return () => { this.targetListeners.delete(listener) }
+  }
+
   all() { return Array.from(this.entries.values()).flatMap(entry => entry.targets) }
 
   suggestions(query: string, current: TFile, limit: number) {
@@ -199,16 +210,19 @@ export class NoteIndex {
   private forget(file: TFile) {
     this.versions.delete(file)
     this.pending.delete(file)
-    this.removeTargets(file)
+    const before = this.removeTargets(file)
     this.entries.delete(file)
+    for (const listener of this.targetListeners) listener(file, before, [])
   }
 
   private removeTargets(file: TFile) {
-    for (const target of this.entries.get(file)?.targets ?? []) {
+    const targets = this.entries.get(file)?.targets ?? []
+    for (const target of targets) {
       const matches = this.byId.get(target.id)!
       matches.delete(target)
       if (!matches.size) this.byId.delete(target.id)
     }
+    return targets
   }
 
   private async drain() {
@@ -233,7 +247,7 @@ export class NoteIndex {
             if (parsed && doc.attributes.has(heading.position.start.line)) heading.heading = parsed.text
           }
           const targets = Array.from(doc.targets.values()).flatMap(group => group.map(t => ({ ...t, file })))
-          this.removeTargets(file)
+          const before = this.removeTargets(file)
           const relativeLinks = new Set<string>()
           for (const ref of [...(cache.links ?? []), ...(cache.embeds ?? [])]) {
             if (!/^!?\[(?!\[)/.test(ref.original)) continue
@@ -246,6 +260,7 @@ export class NoteIndex {
             if (!matches) this.byId.set(target.id, matches = new Set())
             matches.add(target)
           }
+          for (const listener of this.targetListeners) listener(file, before, targets)
           this.host.queueFileForLinkResolution(file)
           this.host.trigger('changed', file, text, cache)
         } catch (error) {

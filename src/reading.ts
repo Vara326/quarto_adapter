@@ -179,7 +179,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
     for (const view of views()) if (isQmd(view.file?.path)) view.previewMode.rerender(force)
   }
   plugin.register(projects.onChange(refresh))
-  plugin.register(settings.onReadingChange(key => {
+  plugin.register(settings.onChange('reading', key => {
     if (key === 'previewReferences') previews.close()
     else refresh(false)
   }))

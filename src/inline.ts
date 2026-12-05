@@ -36,6 +36,10 @@ export function readingVisibility(attrs: Attributes, metadata: Metadata): boolea
 export const identifier = /^[\p{L}\p{N}_][\p{L}\p{N}_:.-]*$/u
 export const attributeList = /\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+\}/
 const crossref = /^(?:sec|fig|tbl|eq|lst|thm|lem|cor|prp|cnj|def|exm|exr|sol|rem|nte|tip|wrn|cau|imp|prf|alg|vid)-/i
+export const exampleMarker = /^(?:\(\d*@([\p{L}\p{N}_-]*)\)|\d*@([\p{L}\p{N}_-]*)[.)])[ \t]+/u
+export function exampleIndent(content: string, next: string, markerEnd: number, start: number) {
+  return /^(?:`{3}|~{3})/.test(content) && next.startsWith(' '.repeat(markerEnd)) ? markerEnd - start : 4
+}
 
 export function parseAttributes(source: string): Attributes | null {
   const data: Attributes = { id: '', classes: [], values: emptyRecord<string>() }
@@ -63,17 +67,20 @@ export interface InlinePart {
   attributes?: Attributes
 }
 
-export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>) {
-  if (targets.has(id)) return id
+export function crossrefId(id: string, custom?: ReadonlySet<string>) {
   const split = id.indexOf('-')
   if (split > 0 && (crossref.test(id) || custom?.has(id.slice(0, split).toLowerCase()))) {
     return id.slice(0, split).toLowerCase() + id.slice(split)
   }
 }
 
+export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>) {
+  return targets.has(id) ? id : crossrefId(id, custom)
+}
+
 const captureAttributes = (name: string) => '(?<' + name + '>' + attributeList.source + ')'
 const inlinePattern = [
-  /\\.|<!--.*?(?:-->|$)|\[\[[^\]]*\]\]|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
+  /\\.|<!--.*?(?:-->|$)|(?<wiki>!?\[\[[^\]]*\]\])|(?<htmlImage><[iI][mM][gG](?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
   /(?<code>(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
   /(?<math>\${1,2})(?![\s$])(?:\\.|[^$\\])*?(?:\\\S|[^\s$\\])\k<math>(?!\d)/,
   /(?<ojs>\$\{(?:[^{}$`"'\n]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\{[^{}\n]*\})+\})(?=$|[\s.,;:!?，。；：！？、)\]])/u,
@@ -81,6 +88,7 @@ const inlinePattern = [
   /(?<link>!?\[(?<linkText>(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\](?:\((?:\\.|[^()\\]|\([^()]*\))*\)|\[[^\]]*\]))/.source + captureAttributes('linkAttrs') + '?',
   /\[(?<span>(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\]/.source + captureAttributes('attrs'),
   /(?<footnote>\[\^[^\s\]]+\]:?|\^\[)/,
+  /(?<imageOpen>!(?=\[))/,
   /@(?:\{(?<bracedId>[^{}\s]+)\}|(?<id>[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*))/u,
   /(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
 ].map(pattern => typeof pattern === 'string' ? pattern : pattern.source).join('|')

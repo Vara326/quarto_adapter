@@ -126,17 +126,19 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
     private rebuild() {
       const state = this.view.state
       this.path = state.field(editorInfoField, false)?.file?.path ?? ''
+      const editor = state.field(editorInfoField, false)?.editor
       this.waiting = false
       this.colors.clear()
       if (!isQmd(this.path)) {
+        if (editor) navigation.editorDocuments.delete(editor)
         this.doc = undefined
         this.source = undefined
         this.decorations = Decoration.none
         return
       }
-      this.doc = parseDocument(state.doc.toString(), projects.forFile(this.path), this.path)
-      const editor = state.field(editorInfoField, false)?.editor
-      if (editor) navigation.editorDocuments.set(editor, { path: this.path, doc: this.doc })
+      const source = state.doc.toString(), context = projects.forFile(this.path)
+      this.doc = parseDocument(source, context, this.path)
+      if (editor) navigation.editorDocuments.set(editor, { path: this.path, source, context, doc: this.doc })
       this.source = new SourceHighlights(this.doc)
       this.decorate()
     }

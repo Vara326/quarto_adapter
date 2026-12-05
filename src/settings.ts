@@ -4,21 +4,21 @@ import { mapping, type Metadata } from './metadata'
 
 const defaults = {
   onSave: false, onType: false,
-  suggestLabels: true, suggestCitations: true,
+  suggestLabels: true, suggestCitations: true, autoDiagnostics: true,
   numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false
 }
 export type Preferences = typeof defaults
 type Key = keyof Preferences
 const sections = {
   formatting: ['onSave', 'onType'],
-  editing: ['suggestLabels', 'suggestCitations'],
+  editing: ['suggestLabels', 'suggestCitations', 'autoDiagnostics'],
   reading: ['numberReferences', 'previewReferences', 'foldCode', 'zoomImages']
 } as const
 
 export class AdapterSettings extends PluginSettingTab {
   readonly values = { ...defaults }
   private pending = Promise.resolve()
-  private readingListeners = new Set<(key: Key) => void>()
+  private listeners = new Set<(key: Key) => void>()
 
   constructor(private adapter: Plugin, private data: Metadata) {
     super(adapter.app, adapter)
@@ -28,9 +28,10 @@ export class AdapterSettings extends PluginSettingTab {
     }
   }
 
-  onReadingChange(callback: (key: Key) => void) {
-    this.readingListeners.add(callback)
-    return () => { this.readingListeners.delete(callback) }
+  onChange(section: keyof typeof sections, callback: (key: Key) => void) {
+    const listener = (key: Key) => { if (sections[section].some(item => item === key)) callback(key) }
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
   }
 
   getSettingDefinitions(): SettingDefinitionItem<Key>[] {
@@ -41,7 +42,9 @@ export class AdapterSettings extends PluginSettingTab {
         toggle('suggestLabels', label('补全交叉引用', 'Suggest cross-references'),
           label('输入 @ 时列出可以引用的 Quarto 标签。', 'Show matching Quarto labels when you type @.')),
         toggle('suggestCitations', label('补全文献引用', 'Suggest citations'),
-          label('输入 @ 时列出文档参考文献中的引用键。', 'Show matching citation keys from the document’s bibliography when you type @.'))
+          label('输入 @ 时列出文档参考文献中的引用键。', 'Show matching citation keys from the document’s bibliography when you type @.')),
+        toggle('autoDiagnostics', label('自动检查 Quarto 文档', 'Check Quarto documents automatically'),
+          label('打开笔记或停止输入后更新文档诊断。', 'Update diagnostics when you open a note or pause typing.'))
       ] },
       { type: 'group', heading: label('阅读视图', 'Reading view'), items: [
         toggle('numberReferences', label('显示交叉引用编号', 'Show cross-reference numbers'),
@@ -69,7 +72,7 @@ export class AdapterSettings extends PluginSettingTab {
   async setControlValue(key: Key, value: unknown) {
     if (typeof value !== 'boolean' || this.values[key] === value) return
     this.values[key] = value
-    if (sections.reading.some(item => item === key)) for (const refresh of this.readingListeners) refresh(key)
+    for (const refresh of this.listeners) refresh(key)
     const section = Object.entries(sections).find(([, keys]) => keys.some(item => item === key))![0]
     this.data = { ...this.data, [section]: { ...mapping(this.data[section]), [key]: value } }
     const save = () => this.adapter.saveData(this.data)
