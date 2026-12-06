@@ -47,11 +47,13 @@ export function bibAuthors(value = '') {
 }
 
 function closingDelimiter(text: string, start: number, end: string, entry = false) {
+  const delimiters = /\\[\s\S]|[{}"%)]/g
+  delimiters.lastIndex = start
   let depth = 0, quoted = false
-  for (let i = start; i < text.length; i++) {
-    const c = text[i]
-    if (c === '\\') i++
-    else if (!depth && c === end && !quoted) return i
+  let match: RegExpExecArray | null
+  while ((match = delimiters.exec(text))) {
+    const [c] = match, i = match.index
+    if (!depth && c === end && !quoted) return i
     else if (c === '{') depth++
     else if (depth && c === '}') depth--
     else if (entry && !depth && c === '"') quoted = !quoted
@@ -60,13 +62,13 @@ function closingDelimiter(text: string, start: number, end: string, entry = fals
       next.lastIndex = i
       const newline = next.exec(text)?.index ?? -1
       if (newline < 0) break
-      i = newline
+      delimiters.lastIndex = newline + 1
     }
   }
   return text.length
 }
 
-function readFields(body: string, strings: Map<string, string>) {
+function readFields(body: string, strings: Map<string, string>, wanted?: ReadonlySet<string>) {
   const fields = new Map<string, string>()
   const separator = /[\s,]+|%[^\r\n]*/y
   const field = /([\w:-]+)\s*=\s*/y
@@ -80,31 +82,32 @@ function readFields(body: string, strings: Map<string, string>) {
     const match = field.exec(body)
     if (!match) break
     const key = match[1].toLowerCase()
+    const keep = !wanted || wanted.has(key)
     let value = ''
     pos = field.lastIndex
     do {
       const delimiter = body[pos]
       if (delimiter === '{' || delimiter === '"') {
         const end = closingDelimiter(body, pos + 1, delimiter === '{' ? '}' : '"')
-        value += body.slice(pos + 1, end)
+        if (keep) value += body.slice(pos + 1, end)
         pos = end + 1
       } else {
         bare.lastIndex = pos
         const token = bare.exec(body)?.[0]
         if (!token) break
-        value += strings.get(token.toLowerCase()) ?? token
+        if (keep) value += strings.get(token.toLowerCase()) ?? token
         pos = bare.lastIndex
       }
       join.lastIndex = pos
       if (!join.test(body)) break
       pos = join.lastIndex
     } while (pos < body.length)
-    fields.set(key, value)
+    if (keep) fields.set(key, value)
   }
   return fields
 }
 
-export function readBibTeX(text: string, add: (id: string, fields: Map<string, string>) => void) {
+export function readBibTeX(text: string, wanted: ReadonlySet<string>, add: (id: string, fields: Map<string, string>) => void) {
   const entry = /(?:^|[})])[ \t]*@([a-z]+)\s*([{(])/gim
   const key = /\s*([^\s,{}()]+)\s*,/y
   const strings = new Map<string, string>()
@@ -120,7 +123,7 @@ export function readBibTeX(text: string, add: (id: string, fields: Map<string, s
     } else if (type !== 'comment' && type !== 'preamble') {
       key.lastIndex = start
       const id = key.exec(text)
-      if (id && key.lastIndex <= end) add(id[1], readFields(text.slice(key.lastIndex, end), strings))
+      if (id && key.lastIndex <= end) add(id[1], readFields(text.slice(key.lastIndex, end), strings, wanted))
       else complete = false
     }
     if (end === text.length) complete = false

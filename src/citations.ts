@@ -111,9 +111,11 @@ function cslEntries(data: unknown): Library {
   return { entries, complete }
 }
 
+const bibFields = new Set(['title', 'author', 'year', 'date', 'doi', 'url'])
+
 function bibEntries(text: string): Bibliography {
   const entries = new Map<string, Citation>()
-  const complete = readBibTeX(text, (id, fields) => {
+  const complete = readBibTeX(text, bibFields, (id, fields) => {
     if (entries.has(id)) return
     const fieldDoi = (name: string) => doiUrl(fields.get(name)?.replace(/\\([_%&#])/g, '$1'))
     const doi = fieldDoi('doi') ?? fieldDoi('url')
@@ -198,21 +200,20 @@ export class Bibliographies {
     if (limit <= 0) return []
     const words = searchWords(query), term = words[0]
     const matches: { id: string, title: string, path: string, citation: Citation }[][] = [[], [], []]
-    const found = new Set<string>()
+    const previous: ReadonlyMap<string, Citation>[] = []
     for (const { path, entries } of await this.sources(doc, file, true)) {
       if (!entries) continue
       for (const [id, entry] of entries) {
-        if (found.has(id)) continue
-        found.add(id)
         const search = entry.search
         if (!matchesWords(search, words)) continue
         const prefix = words.length === 1 && search.startsWith(term)
         const rank = prefix ? (search[term.length] === '\n' ? 0 : 1) : 2
-        if (matches[rank].length >= limit || /[{}\s]/u.test(id)) continue
+        if (matches[rank].length >= limit || previous.length && previous.some(library => library.has(id)) || /[{}\s]/u.test(id)) continue
         if (doc.exampleLabels.has(id) || doc.defaults.crossref !== false && crossrefId(id, doc.crossrefKinds)) continue
         matches[rank].push({ id, title: entry.title, path, citation: entry })
         if (!term && matches[1].length === limit) return matches[1]
       }
+      previous.push(entries)
     }
     return matches.flat().slice(0, limit)
   }
