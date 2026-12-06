@@ -21,7 +21,7 @@ export function yamlValue(source: string, onIssue?: YamlIssue, fields?: YamlFiel
       if (onIssue) for (const error of document.errors) onIssue((error.linePos?.[0].line ?? 1) - 1, error.code)
       return undefined
     }
-    const result = document.toJS()
+    const result: unknown = document.toJS()
     if (fields && lineCounter && isMap(document.contents)) for (const { key, value } of document.contents.items) {
       if (!isScalar(key) || typeof key.value !== 'string' || !fields.keys.has(key.value)) continue
       for (const part of isSeq(value) ? value.items : [value]) {
