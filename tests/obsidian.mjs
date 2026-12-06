@@ -799,6 +799,40 @@ await until('书目移走后正文未恢复引用键', () => Array.from(app.work
   .some(p => p.textContent === '@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].'))
 await evaluate(async book => { await app.vault.rename(app.vault.getFileByPath(book + '/moved.bib'), book + '/refs.bib'); return true }, book)
 await until('书目恢复后仍未识别引用键', selector => app.workspace.activeLeaf.view.previewMode.containerEl.querySelector(selector)?.textContent === 'Gretton et al. (2008)', citeSelector)
+const readingTabs = []
+try {
+  for (let i = 0; i < 7; i++) {
+    const path = book + '/part/Reading-' + i + '.qmd'
+    readingTabs.push(path)
+    await evaluate(async path => {
+      await app.vault.create(path, '# Another reading pane\n\nSome text.')
+      const leaf = app.workspace.getLeaf('tab')
+      await leaf.setViewState({ type: 'markdown', state: { file: path, mode: 'preview' }, active: true })
+      await app.workspace.revealLeaf(leaf)
+      return true
+    }, path)
+    await until('阅读缓存测试的额外标签页未加载', path => app.workspace.activeLeaf.view.file?.path === path &&
+      app.workspace.activeLeaf.view.previewMode.renderer.sections.some(s => s.el.textContent.includes('Some text.')), path)
+  }
+  await evaluate(async book => {
+    const file = app.vault.getFileByPath(book + '/refs.bib')
+    await app.vault.process(file, text => text.replace('year=2008', 'year=2011'))
+    return true
+  }, book)
+  await evaluate(async path => {
+    const leaf = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)
+    await app.workspace.revealLeaf(leaf)
+    app.workspace.setActiveLeaf(leaf, { focus: true })
+    return true
+  }, citationNote)
+  await until('书目更新后较早打开的阅读标签页仍显示旧年份', selector =>
+    app.workspace.activeLeaf.view.previewMode.containerEl.querySelector(selector)?.textContent === 'Gretton et al. (2011)', citeSelector)
+} finally {
+  await evaluate(paths => {
+    for (const leaf of app.workspace.getLeavesOfType('markdown')) if (paths.includes(leaf.view.file?.path)) leaf.detach()
+    return true
+  }, readingTabs)
+}
 await evaluate(async path => {
   await app.vault.modify(app.vault.getFileByPath(path), '---\nbibliography: extra.yaml\n---\n\n@sample:2026 and @{sample--chapter}.')
   return true

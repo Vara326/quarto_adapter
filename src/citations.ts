@@ -141,11 +141,12 @@ export class Bibliographies {
 
   private read(file: TFile) {
     const previous = this.cache.get(file)
-    const { mtime, size } = file.stat
+    const { path, stat: { mtime, size } } = file
     if (previous?.mtime === mtime && previous.size === size) return previous.data
     const cached = { mtime, size, data: undefined as Library | Promise<Library> }
     cached.data = this.vault.cachedRead(file).then(source => {
-      const parsed = parseLibrary(file.path, source)
+      if (this.cache.get(file) !== cached) return this.cache.get(file)?.data
+      const parsed = parseLibrary(path, source)
       cached.data = parsed
       return parsed
     }, () => {

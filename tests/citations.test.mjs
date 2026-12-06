@@ -153,6 +153,23 @@ test('正文、列表和引用块保留省略作者及罗马数字页码，HTML 
   assert.equal(model.offsets[10], lines.slice(0, 10).join('\r\n').length + 2)
 })
 
+test('书目读取期间被替换时，先发出的补全请求也只返回新条目', async () => {
+  const file = { path: 'refs.bib', stat: { mtime: 1, size: 100 } }
+  const reads = []
+  const bibliographies = new Bibliographies({
+    getFileByPath: () => file,
+    cachedRead: () => new Promise(resolve => reads.push(resolve))
+  })
+  const doc = parseDocument('---\nbibliography: refs.bib\n---')
+  const search = () => bibliographies.suggestions(doc, note, 'key', 40)
+  const before = search()
+  bibliographies.invalidate(file)
+  const after = search()
+  reads[0]('@misc{key, title={Old}}')
+  reads[1]('@misc{key, title={New}}')
+  assert.deepEqual((await Promise.all([before, after])).map(items => items[0].title), ['New', 'New'])
+})
+
 test('分解形式的 Unicode 引用键使用 Pandoc 要求的花括号', () => {
   const { bibliographies } = library({})
   const key = 'e\u0301tude'
