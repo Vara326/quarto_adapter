@@ -41,7 +41,11 @@ export function matchesCitation(citation: Citation, query: string) {
 function doiUrl(value?: string) {
   if (!value) return
   const id = value.trim().replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/i, '')
-  if (!/^10\.\d{4,9}\/[^\s\\\u0000-\u001f\u007f]+$/u.test(id)) return
+  if (!/^10\.\d{4,9}\/[^\s\\]+$/u.test(id)) return
+  for (let index = 0; index < id.length; index++) {
+    const code = id.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return
+  }
   return 'https://doi.org/' + id.replace(/[#?]/g, c => encodeURIComponent(c))
 }
 
@@ -89,9 +93,9 @@ function cslAuthors(value: unknown): Author[] {
 }
 
 function cslDate(value: unknown) {
-  const first = Array.isArray(value) ? value[0] : value
+  const first: unknown = Array.isArray(value) ? value[0] : value
   const date = mapping(first), parts = date['date-parts']
-  const start = Array.isArray(parts) && Array.isArray(parts[0]) ? parts[0][0] : undefined
+  const start: unknown = Array.isArray(parts) && Array.isArray(parts[0]) ? parts[0][0] : undefined
   return scalar(start ?? date.year ?? date.literal ?? date.raw ?? first)
 }
 

@@ -71,6 +71,21 @@ test('CSL 的结构化日期及姓名可检索，内嵌条目优先，同一引�
   assert.equal(bibliographies.forReading(doc, note.path, assert.fail)('cn').year, '2014')
 })
 
+test('DOI 链接拒绝控制字符、空白和反斜杠，并编码有效 DOI 的保留字符', async () => {
+  const cases = [
+    ['valid', 'doi:10.1000/引文(1)#issue?', 'https://doi.org/10.1000/引文(1)%23issue%3F'],
+    ['nul', '10.1000/part\u0000suffix', undefined],
+    ['unitSeparator', '10.1000/part\u001fsuffix', undefined],
+    ['delete', '10.1000/part\u007fsuffix', undefined],
+    ['space', '10.1000/part suffix', undefined],
+    ['backslash', '10.1000/part\\suffix', undefined]
+  ]
+  const { bibliographies } = library({ 'refs.json': JSON.stringify(cases.map(([id, DOI]) => ({ id, DOI }))) })
+  const doc = parseDocument('---\nbibliography: refs.json\n---')
+  const [{ entries }] = await bibliographies.sources(doc, note)
+  for (const [id, , expected] of cases) assert.equal(entries.get(id).doi, expected, id)
+})
+
 test('阅读视图区分叙述、括号、页码和省略作者的引用，未解析的键和原稿保持可读', async () => {
   const { bibliographies } = library({ 'refs.bib': bib })
   const source = ['---', 'bibliography: refs.bib', '---', '# Intro {#sec-intro}', '',
