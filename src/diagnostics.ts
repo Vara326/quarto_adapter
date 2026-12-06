@@ -150,7 +150,6 @@ export class DocumentDiagnostics {
     }))
     const invalidate = (file: TAbstractFile) => {
       if (!(file instanceof TFile)) return
-      navigation.bibliography.invalidate(file)
       this.includes.delete(file)
     }
     const changed = (file: TAbstractFile, before?: string) => {

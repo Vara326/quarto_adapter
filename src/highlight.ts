@@ -1,7 +1,7 @@
 import { CST, Parser } from 'yaml'
 import { identifier, inlineMatches, parseAttributes, referenceId } from './inline.ts'
 import { shortcodeEnd } from './shortcodes.ts'
-import { cellOption, openBlockAttribute, type CodeCell, type QuartoDocument } from './syntax.ts'
+import { cellOption, openBlockAttribute, proseLine, type CodeCell, type QuartoDocument } from './syntax.ts'
 
 export type SourceKind = 'delimiter' | 'id' | 'class' | 'property' | 'string' | 'value' | 'comment' |
   'engine' | 'expression' | 'shortcode' | 'reference' | 'citation' | 'footnote' | 'annotation' | 'caption' | 'script'
@@ -190,15 +190,10 @@ export class SourceHighlights {
     }
   }
 
-  private proseLine(i: number) {
-    return i >= 0 && i < this.doc.lines.length && !this.doc.literals.has(i) && !this.doc.attributes.has(i) && !this.doc.tableCaptions.has(i) &&
-      !this.doc.multilineShortcodes.has(i) && !/^\s*(?:$|[#>|]|:{3,}|(?:[-*+]|\d+[.)])\s)/.test(this.doc.lines[i])
-  }
-
   private paragraph(i: number) {
     let start = i, end = i
-    while (this.proseLine(start - 1)) start--
-    while (this.proseLine(end + 1)) end++
+    while (proseLine(this.doc, start - 1)) start--
+    while (proseLine(this.doc, end + 1)) end++
     const lines = this.doc.lines.slice(start, end + 1).map(text => ({ text, prefix: 0 }))
     const marks: SourceMark[] = []
     inlineSource(lines.map(line => line.text).join('\n'), 0, this.doc, marks)
@@ -272,7 +267,7 @@ export class SourceHighlights {
       markArguments(text.slice(open), open, 'attributes', marks)
       return marks
     }
-    if (!marks.length && this.proseLine(i)) return this.paragraph(i)
+    if (!marks.length && proseLine(this.doc, i)) return this.paragraph(i)
     inlineSource(body, 0, this.doc, marks)
     return marks
   }

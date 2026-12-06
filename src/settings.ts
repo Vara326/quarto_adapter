@@ -5,14 +5,14 @@ import { mapping, type Metadata } from './metadata'
 const defaults = {
   onSave: false, onType: false,
   suggestLabels: true, suggestCitations: true, autoDiagnostics: true,
-  numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false
+  numberReferences: true, previewReferences: true, previewCitations: true, foldCode: false, zoomImages: false
 }
 export type Preferences = typeof defaults
 type Key = keyof Preferences
 const sections = {
   formatting: ['onSave', 'onType'],
   editing: ['suggestLabels', 'suggestCitations', 'autoDiagnostics'],
-  reading: ['numberReferences', 'previewReferences', 'foldCode', 'zoomImages']
+  reading: ['numberReferences', 'previewReferences', 'previewCitations', 'foldCode', 'zoomImages']
 } as const
 
 export class AdapterSettings extends PluginSettingTab {
@@ -42,7 +42,7 @@ export class AdapterSettings extends PluginSettingTab {
         toggle('suggestLabels', label('补全交叉引用', 'Suggest cross-references'),
           label('输入 @ 时列出可以引用的 Quarto 标签。', 'Show matching Quarto labels when you type @.')),
         toggle('suggestCitations', label('补全文献引用', 'Suggest citations'),
-          label('输入 @ 时列出文档参考文献中的引用键。', 'Show matching citation keys from the document’s bibliography when you type @.')),
+          label('输入 @ 后，按标题、作者、年份或引用键查找文献。', 'Type @ to find a reference by title, author, year, or citation key.')),
         toggle('autoDiagnostics', label('自动检查 Quarto 文档', 'Check Quarto documents automatically'),
           label('打开笔记或停止输入后更新文档诊断。', 'Update diagnostics when you open a note or pause typing.'))
       ] },
@@ -53,6 +53,9 @@ export class AdapterSettings extends PluginSettingTab {
         toggle('previewReferences', label('悬停预览交叉引用', 'Preview cross-references on hover'),
           label('悬停在正文引用上时，预览当前笔记中对应的公式、图表或其他内容。',
             'Hover over a reference to preview its equation, figure, table, or other content in the current note.')),
+        toggle('previewCitations', label('悬停预览文献', 'Preview citations on hover'),
+          label('悬停或用键盘聚焦文献引用时，显示文献信息和 DOI 链接。',
+            'Hover over a citation or focus it with the keyboard to see its details and DOI link.')),
         toggle('foldCode', label('默认折叠代码', 'Fold code by default'),
           label('文档或代码单元未指定 code-fold 时，折叠代码。', 'Fold code when the document or cell has no code-fold setting.')),
         toggle('zoomImages', label('默认允许放大图片', 'Enable image zoom by default'),

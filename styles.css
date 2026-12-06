@@ -74,13 +74,13 @@
 .qmd-table-caption { color: var(--text-muted); font-size: var(--font-small); }
 .qmd-editor-figure .image-embed { width: var(--qmd-width, auto); max-width: 100%; }
 .qmd-editor-figure .image-embed img { max-width: 100%; }
-a.qmd-reference {
+a.qmd-reference, .qmd-citation {
   color: var(--link-color);
   text-decoration: none;
   border-bottom: 1px dotted currentColor;
   cursor: pointer;
 }
-a.qmd-reference:is(:hover, :focus-visible) {
+a.qmd-reference:is(:hover, :focus-visible), .qmd-citation:is(:hover, :focus-visible) {
   color: var(--link-color-hover);
   border-bottom-style: solid;
 }
@@ -99,6 +99,11 @@ a.qmd-reference:is(:hover, :focus-visible) {
 .qmd-reference-preview > :last-child { margin-block-end: 0; }
 .qmd-reference-preview :is(img, svg) { max-width: 100%; }
 .qmd-reference-preview table { margin-block: 0; }
+.qmd-citation-title { font-weight: var(--font-medium); }
+.qmd-citation-details { color: var(--text-muted); }
+.qmd-citation-key { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.qmd-citation-suggestion, .qmd-citation-preview { overflow-wrap: anywhere; }
+.qmd-citation-preview > a { display: inline-block; margin-top: var(--size-4-2); }
 .qmd-underline { text-decoration: underline; }
 .qmd-smallcaps { font-variant: small-caps; }
 .qmd-strikeout { text-decoration: line-through; }

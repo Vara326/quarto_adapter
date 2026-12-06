@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { Bibliographies, shortAuthors } from '../src/citations.ts'
+import { project } from '../src/projection.ts'
+import { parseDocument } from '../src/syntax.ts'
+
+const note = { path: 'Paper.qmd' }
+const bib = String.raw`@string{topic = "Statistical "}
+@comment{ @book{falseKey, title={Ignored}} }
+@article(g:05,
+  title = "Measuring " # topic # {Dependence with {HSIC}},
+  author = {Gretton, Arthur and Olivier Bousquet and {Research and Development, Ltd.}},
+  date = {2005-11-01}, doi = {https://dx.doi.org/10.1000/example(1)}
+)
+@book{accent, author="Mar{\'i}a de la Cruz and M{\"u}ller, Jr, J.", year=2008, title={An inch is 1" or 2.54 cm}}
+@misc{agency, author={{Research and Development, Ltd.}}, year=2024}
+@misc{noDate, title = {Only a title}, doi = {https://example.org/not-a-doi}}`
+
+function library(contents) {
+  const files = new Map(Object.keys(contents).map(path => [path, { path, stat: { mtime: 1, size: contents[path].length } }]))
+  let reads = 0
+  const bibliographies = new Bibliographies({ getFileByPath: path => files.get(path), cachedRead: async file => {
+    reads++
+    return contents[file.path]
+  } })
+  return { bibliographies, reads: () => reads }
+}
+
+test('按题名、全部作者、年份或键检索 BibTeX 和 BibLaTeX，保留多词人名及机构名', async () => {
+  const { bibliographies, reads } = library({ 'refs.biblatex': bib })
+  const doc = parseDocument('---\nbibliography: refs.biblatex\n---')
+  const search = query => bibliographies.suggestions(doc, note, query, 40)
+  const [item] = await search('BOUSQUET dependence 2005')
+  assert.equal(item.id, 'g:05')
+  assert.equal(item.title, 'Measuring Statistical Dependence with HSIC')
+  assert.equal(shortAuthors(item.citation), 'Gretton et al.')
+  assert.deepEqual(item.citation.authors.map(a => a.name), ['Arthur Gretton', 'Olivier Bousquet', 'Research and Development, Ltd.'])
+  assert.equal(item.citation.doi, 'https://doi.org/10.1000/example(1)')
+  const [accent] = await search('muller Maria')
+  assert.equal(shortAuthors(accent.citation), 'de la Cruz & Müller')
+  assert.equal(accent.title, 'An inch is 1" or 2.54 cm')
+  assert.equal(shortAuthors((await search('agency'))[0].citation), 'Research and Development, Ltd.')
+  assert.equal((await search('noDate'))[0].citation.doi, undefined)
+  assert.deepEqual(await search('falseKey'), [])
+  assert.equal(reads(), 1)
+})
+
+test('CSL 的结构化日期及姓名可检索，内嵌条目优先，同一引用键只出现一次', async () => {
+  const { bibliographies } = library({
+    'refs.json': JSON.stringify([{ id: 'c', title: 'External', issued: { 'date-parts': [[1990]] } },
+      { id: 'other', title: 'Another', author: [{ literal: '团队' }], issued: { raw: '2020-04' } }]),
+    'refs.yaml': 'references: [{id: c, title: Duplicate}, {id: cn, title: 中文题名, author: [{family: 李}, {family: 张}, {family: 吴}], issued: 2014}]'
+  })
+  const doc = parseDocument(['---', 'bibliography: [refs.json, refs.yaml]', 'references:', '  - id: c', '    title: Local',
+    '    author: [{given: Ludwig, family: Beethoven, non-dropping-particle: van}]', '    issued: {date-parts: [[2007, 12, 1]]}',
+    '    DOI: "doi:10.1000/local"', '---'].join('\n'))
+  const search = query => bibliographies.suggestions(doc, note, query, 40)
+  const [local] = await search('2007 ludwig')
+  assert.equal(local.path, note.path)
+  assert.deepEqual([local.title, shortAuthors(local.citation), local.citation.doi], ['Local', 'van Beethoven', 'https://doi.org/10.1000/local'])
+  assert.deepEqual(await search('External'), [])
+  assert.deepEqual((await search('')).map(item => item.id), ['c', 'other', 'cn'])
+  assert.equal((await search('团队 2020'))[0].id, 'other')
+  assert.equal(shortAuthors((await search('中文 2014'))[0].citation), '李等')
+})
+
+test('阅读视图区分叙述、括号、页码和省略作者的引用，未解析的键和原稿保持可读', async () => {
+  const { bibliographies } = library({ 'refs.bib': bib })
+  const source = ['---', 'bibliography: refs.bib', '---', '# Intro {#sec-intro}', '',
+    '@g:05 [p. 4] writes [see @g:05, p. 2; -@accent]. [-@g:05] [@missing] [@noDate]',
+    '@{g:05}, @sec-intro, mail@g:05, \\' + '@g:05, `@g:05`, $@g:05$, [@g:05](a.md), [[@g:05]]',
+    '```text', '@g:05', '```'].join('\r\n')
+  await bibliographies.sources(parseDocument(source), note)
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  const text = model.text.split('\n')
+  assert.equal(text[5].replace(/<[^>]*>/g, ''), 'Gretton et al. (2005, p. 4) writes (see Gretton et al. 2005, p. 2; 2008). (2005) [@missing] [@noDate]')
+  assert.equal((text[6].match(/data-qmd-cite=/g) ?? []).length, 1)
+  assert.match(text[6], /data-qmd-ref="sec-intro"/)
+  assert.equal(text[8], '@g:05')
+  assert.equal(model.source, source)
+})
+
+test('跨行引文保留页码、前后缀和原稿行号，跨行代码、链接和注释中的键不被替换', async () => {
+  const { bibliographies } = library({ 'refs.bib': bib })
+  const lines = ['---', 'bibliography: refs.bib', '---', '', '[see @g:05, pp. 1–2;',
+    'also -@accent, fig. 2] and `code', '@g:05` and <code>@g:05</code>.', '[a link',
+    '@g:05](path) and <!-- hidden', '@g:05 --> end.', '', '[dest]: @g:05']
+  const source = lines.join('\r\n')
+  await bibliographies.sources(parseDocument(source), note)
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  const rendered = model.text.split('\n')
+  assert.equal(rendered.length, lines.length)
+  assert.equal((model.text.match(/data-qmd-cite=/g) ?? []).length, 2)
+  assert.equal(rendered[4].replace(/<[^>]+>/g, ''), '(see Gretton et al. 2005, pp. 1–2;')
+  assert.equal(rendered[5].replace(/<[^>]+>/g, ''), 'also 2008, fig. 2) and `code')
+  assert.deepEqual(rendered.slice(6), lines.slice(6))
+})
+
+test('有限候选优先显示准确的键，含标点的键和不完整的元数据不会破坏表格或原稿', async () => {
+  const { bibliographies } = library({})
+  const source = ['---', 'crossref: false', 'references:',
+    '  - {id: first, title: Other key, author: [{family: Doe}], issued: 2001}',
+    '  - {id: key, title: "Title | <i>part</i>", issued: 2002}',
+    '  - {id: fig--last, title: Fallback, DOI: "javascript:invalid"}', '---', '',
+    '| Note | Citation |', '|---|---|', '| Paper | [@key] |', '', '# Key', '', '@{fig--last}'].join('\n')
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  const row = model.text.split('\n')[10]
+  assert.equal(row.split('|').length, 4)
+  assert.match(row, /Title &#124; part 2002/)
+  assert.match(model.text.split('\n').at(-1), /^<span .*data-qmd-cite="fig--last"[^>]*>@\{fig--last\}<\/span>$/)
+  const matches = await bibliographies.suggestions(model.doc, note, 'key', 1)
+  assert.deepEqual(matches.map(item => item.id), ['key'])
+})

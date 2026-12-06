@@ -1,10 +1,11 @@
 import { around } from 'monkey-around'
 import { EditorSuggest, FuzzySuggestModal, MarkdownView, Notice, parseLinktext, Plugin, TFile,
-  type Editor, type EditorPosition, type EditorSuggestContext, type Workspace } from 'obsidian'
+  type Editor, type EditorPosition, type EditorSuggestContext, type TAbstractFile, type Workspace } from 'obsidian'
 import { isQmd, NoteIndex, type Destination } from './indexing'
 import type { ProjectFiles } from './projects'
 import { resolvePath, type ProjectContext } from './metadata'
-import { Bibliographies } from './citations'
+import { Bibliographies, shortAuthors, type Citation } from './citations'
+import { bareCitationKey, crossrefId, inlineMatches } from './inline'
 import { parseDocument, type QuartoDocument } from './syntax'
 import { label } from './language'
 import type { Preferences } from './settings'
@@ -19,33 +20,71 @@ class DestinationPicker extends FuzzySuggestModal<Destination> {
   onChooseItem(item: Destination) { this.choose(item) }
 }
 
-interface ReferenceItem { id: string, title: string, path: string }
+interface ReferenceItem { id: string, title: string, path: string, citation?: Citation }
 
 class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
+  private inserted = new WeakMap<Editor, { line: number, start: number, key: string }>()
   constructor(plugin: Plugin, private index: NoteIndex, private prefs: Preferences, private bibliography: Bibliographies,
     private document: (editor: Editor, file: TFile) => QuartoDocument) {
     super(plugin.app)
   }
   onTrigger(cursor: EditorPosition, editor: Editor, file: TFile | null) {
     if (!file || !isQmd(file.path) || !this.prefs.suggestLabels && !this.prefs.suggestCitations) return null
-    const m = /(?:^|[\s[(;，。；（])-?@([\p{L}\p{N}_:.+/-]*)$/u.exec(editor.getLine(cursor.line).slice(0, cursor.ch))
-    if (!m || this.document(editor, file).literals.has(cursor.line)) return null
-    return { start: { line: cursor.line, ch: cursor.ch - m[1].length }, end: cursor, query: m[1] }
+    const line = editor.getLine(cursor.line), before = line.slice(0, cursor.ch)
+    const at = before.lastIndexOf('@')
+    if (at < 0 || !/(?:^|[\s[(;，。；（、])-?$/u.test(before.slice(0, at))) return null
+    const tail = before.slice(at + 1), selected = this.inserted.get(editor)
+    if (selected?.line === cursor.line && selected.start === at + 1 && tail.startsWith(selected.key) &&
+      /^[\s,.)，]/.test(tail.slice(selected.key.length))) return null
+    if (tail !== selected?.key) this.inserted.delete(editor)
+    const query = tail.replace(/^\{/, '')
+    if (!/^[\p{L}\p{M}\p{N}_:.#$%&+?<>~/’'(),， -]*$/u.test(query) || /^\s/.test(query) ||
+      !this.prefs.suggestCitations && query.includes(' ') || this.document(editor, file).literals.has(cursor.line)) return null
+    for (const { match, to } of inlineMatches(line)) {
+      if (match.index >= at) break
+      if (to > at) return null
+    }
+    return { start: { line: cursor.line, ch: at + 1 }, end: cursor, query }
   }
   async getSuggestions(context: EditorSuggestContext) {
     const { file, editor, query } = context
     const labels = this.prefs.suggestLabels ? this.index.suggestions(query, file, 40).map(({ id, title, file }) => ({ id, title, path: file.path })) : []
-    if (labels.length === 40 || !this.prefs.suggestCitations) return labels
-    const citations = await this.bibliography.suggestions(this.document(editor, file), file, query, 40 - labels.length)
-    return labels.concat(citations.filter(item => !labels.some(label => label.id === item.id)))
+    if (!this.prefs.suggestCitations) return labels
+    const doc = this.document(editor, file)
+    const citations = await this.bibliography.suggestions(doc, file, query, 40)
+    const bibliographic = new Set(citations.filter(item => doc.defaults.crossref === false || !crossrefId(item.id, doc.crossrefKinds)).map(item => item.id))
+    const targets = labels.filter(item => !bibliographic.has(item.id))
+    const distinct = citations.filter(item => !targets.some(target => target.id === item.id))
+    return [...targets.slice(0, Math.max(20, 40 - distinct.length)), ...distinct].slice(0, 40)
   }
   renderSuggestion(item: ReferenceItem, el: HTMLElement) {
+    if (item.citation) {
+      const key = '@' + item.id
+      el.addClass('qmd-citation-suggestion')
+      el.title = item.path
+      el.createDiv({ cls: 'qmd-citation-title', text: item.title || key })
+      const details = [shortAuthors(item.citation), item.citation.year].filter(Boolean).join(' · ')
+      el.createDiv({ cls: 'qmd-citation-details', text: details || item.path })
+      if (item.title) el.createDiv({ cls: 'qmd-citation-key', text: key })
+      return
+    }
     el.createDiv({ text: '@' + item.id })
     el.createEl('small', { text: [item.title, item.path].filter(Boolean).join(' · ') })
   }
   selectSuggestion(item: ReferenceItem) {
     const ctx = this.context
-    if (ctx) ctx.editor.replaceRange(item.id, ctx.start, ctx.end)
+    if (!ctx) return
+    const trigger = this.onTrigger(ctx.editor.getCursor(), ctx.editor, ctx.file)
+    if (!trigger || trigger.start.line !== ctx.start.line || trigger.start.ch !== ctx.start.ch) return
+    const line = ctx.editor.getLine(ctx.start.line), braced = line[ctx.start.ch] === '{'
+    const key = braced || item.citation && !bareCitationKey.test(item.id) ? '{' + item.id + '}' : item.id
+    const end = { ...trigger.end }
+    for (const { match, to } of inlineMatches(line)) {
+      if (match.index === ctx.start.ch - 1 && (match.groups?.id || match.groups?.bracedId)) end.ch = Math.max(end.ch, to)
+    }
+    if (braced && end.ch === trigger.end.ch && line[end.ch] === '}') end.ch++
+    this.inserted.set(ctx.editor, { line: ctx.start.line, start: ctx.start.ch, key })
+    ctx.editor.replaceRange(key, ctx.start, end)
   }
 }
 
@@ -58,6 +97,11 @@ export class Navigation {
 
   start() {
     const { plugin, index } = this
+    const invalidate = (file: TAbstractFile) => { if (file instanceof TFile) this.bibliography.invalidate(file) }
+    const { vault } = plugin.app
+    plugin.registerEvent(vault.on('modify', invalidate))
+    plugin.registerEvent(vault.on('delete', invalidate))
+    plugin.registerEvent(vault.on('rename', invalidate))
     const go = this.go.bind(this)
     plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, this.prefs, this.bibliography, (editor, file) => {
       const active = this.editorDocuments.get(editor)

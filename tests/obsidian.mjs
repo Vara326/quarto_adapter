@@ -41,7 +41,7 @@ await using cleanup = {
   }
 }
 await emulateFocus(true)
-initialOptions = await setOptions({ numberReferences: true, previewReferences: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true, autoDiagnostics: true })
+initialOptions = await setOptions({ numberReferences: true, previewReferences: true, previewCitations: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true, autoDiagnostics: true })
 await cli('dev:errors', 'clear')
 const poll = async (label, check) => {
   for (let i = 0; i < 60; i++) {
@@ -541,7 +541,8 @@ await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
   await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
   await app.vault.create(book + '/part/_metadata.yml', 'department: 统计')
-  await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @article{sample:2026,\n title={Sample}\n}')
+  await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @article{sample:2026,\n' +
+    'title={Measuring {Statistical} Dependence}, author={Gretton, Arthur and Olivier Bousquet and Alex Smola}, year=2005, doi={10.1000/sample}}')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
   await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
   await app.vault.create(book + '/part/diagram.svg', diagram)
@@ -672,11 +673,19 @@ await evaluate(() => {
   return true
 })
 await editorFocused(authoring)
-await cdp('Input.insertText', { text: '[-@sample:' })
-await until('引文补全没有显示项目书目中的键', () =>
-  Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.textContent.includes('@sample:2026') && el.textContent.includes('/book/refs.bib')))
-assert.deepEqual(await evaluate(async () => {
-  const suggest = app.workspace.editorSuggest.currentSuggest, context = suggest.context
+await cdp('Input.insertText', { text: '[-@Bousquet' })
+await until('按合著者姓氏没有找到文献', () => !!document.querySelector('.suggestion-item.qmd-citation-suggestion'))
+await cdp('Input.insertText', { text: ' measuring 2005' })
+await until('未能按合著者、题名和年份查到项目文献', () =>
+  Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.querySelector('.qmd-citation-title')?.textContent === 'Measuring Statistical Dependence' &&
+    el.querySelector('.qmd-citation-details')?.textContent === 'Gretton et al. · 2005' && el.querySelector('.qmd-citation-key')?.textContent === '@sample:2026'))
+assert.deepEqual(await until('选择补全项时菜单已关闭', async original => {
+  const suggest = app.workspace.editorSuggest.currentSuggest, context = suggest?.context
+  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
+  if (!option || !context) return false
+  option.click()
+  const view = app.workspace.activeLeaf.view
+  const inserted = view.editor.getLine(view.editor.lastLine())
   const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
   const matches = async query => (await suggest.getSuggestions({ ...context, query })).map(item => item.id)
   try {
@@ -685,22 +694,83 @@ assert.deepEqual(await evaluate(async () => {
     await tab.setControlValue('suggestCitations', false)
     const disabled = suggest.onTrigger(context.editor.getCursor(), context.editor, context.file) === null
     await tab.setControlValue('suggestLabels', true)
-    return [citations, disabled, (await matches('fig-flow')).includes('fig-flow'), await matches('sample:2026')]
+    return [inserted, citations, disabled, (await matches('fig-flow')).includes('fig-flow'), await matches('sample:2026')]
   } finally {
     await tab.setControlValue('suggestLabels', true)
     await tab.setControlValue('suggestCitations', true)
+    app.workspace.editorSuggest.close()
+    view.editor.setValue(original)
+    await view.save()
   }
-}), [[[], ['sample:2026']], true, true, []])
-assert.equal(await evaluate(async original => {
+}, authoringSource), ['[-@sample:2026', [[], ['sample:2026']], true, true, []])
+assert.equal(await evaluate(original => app.vault.read(app.workspace.activeLeaf.view.file).then(text => text === original), authoringSource), true)
+const citationNote = book + '/part/Citations.qmd'
+const citationText = '# Citations\n\n@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].\n\n[@unknown] `@sample:2026`\n'
+await evaluate(async (path, source) => { await app.vault.create(path, source); return true }, citationNote, citationText)
+await setMode(citationNote, 'preview')
+const citeSelector = '[data-qmd-cite="sample:2026"]'
+await until('阅读视图未显示作者、年份和页码', () => Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('p'))
+  .some(p => p.textContent === 'Gretton et al. (2005) and (see Gretton et al. 2005, p. 3; 2005).'))
+await hoverElement(citeSelector, citationNote)
+await until('悬停文献未显示完整作者和 DOI', () => {
+  const preview = document.querySelector('.qmd-citation-preview')
+  return preview?.querySelector('.qmd-citation-title')?.textContent === 'Measuring Statistical Dependence' &&
+    preview.querySelector('.qmd-citation-details')?.textContent === 'Arthur Gretton, Olivier Bousquet, Alex Smola · 2005' &&
+    preview.querySelector('a')?.href === 'https://doi.org/10.1000/sample'
+})
+await hoverElement('.qmd-citation-preview a')
+const doiPoint = await evaluate(() => {
+  const link = document.querySelector('.qmd-citation-preview a')
+  link.addEventListener('click', event => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    link.dataset.clickedDoi = event.currentTarget.href
+  }, { capture: true, once: true })
+  const rect = link.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, button: 'left', clickCount: 1 }
+})
+await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...doiPoint })
+await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...doiPoint })
+assert.equal(await evaluate(() => document.querySelector('.qmd-citation-preview a')?.dataset.clickedDoi), 'https://doi.org/10.1000/sample')
+await keyPress('Escape', 'Escape', 27)
+await until('Esc 没有关闭文献预览', () => !document.querySelector('.qmd-citation-preview'))
+await evaluate(selector => {
+  const link = app.workspace.activeLeaf.view.previewMode.containerEl.querySelector(selector)
+  link.blur()
+  link.focus()
+  return document.activeElement === link
+}, citeSelector)
+await until('键盘聚焦没有打开同一条文献的预览', () => !!document.querySelector('.qmd-citation-preview'))
+await setOptions({ previewCitations: false })
+await moveMouse(1, 1)
+await hoverElement(citeSelector, citationNote)
+await wait(400)
+assert.equal(await evaluate(() => !!document.querySelector('.qmd-citation-preview')), false)
+await setOptions({ previewCitations: true })
+await evaluate(async book => {
+  const file = app.vault.getFileByPath(book + '/refs.bib')
+  await app.vault.modify(file, (await app.vault.read(file)).replace('year=2005', 'year=2008'))
+  return true
+}, book)
+await until('修改书目后已打开的笔记未更新年份或改写了原稿', async (selector, original) => {
   const view = app.workspace.activeLeaf.view
-  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
-  option.click()
-  const inserted = view.editor.getLine(view.editor.lastLine())
-  app.workspace.editorSuggest.close()
-  view.editor.setValue(original)
-  await view.save()
-  return inserted === '[-@sample:2026' && await app.vault.read(view.file) === original
-}, authoringSource), true)
+  return view.previewMode.containerEl.querySelector(selector)?.textContent === 'Gretton et al. (2008)' && await app.vault.read(view.file) === original
+}, citeSelector, citationText)
+const noHover = '---\nformat:\n  html:\n    citations-hover: false\n---\n\n' + citationText
+await evaluate(async source => { await app.vault.modify(app.workspace.activeLeaf.view.file, source); return true }, noHover)
+await until('文献预览选项未加载', source => app.workspace.activeLeaf.view.previewMode.renderer.lastText === source, noHover)
+await moveMouse(1, 1)
+await hoverElement(citeSelector, citationNote)
+await wait(400)
+assert.equal(await evaluate(() => !!document.querySelector('.qmd-citation-preview')), false)
+await evaluate(async book => {
+  await app.vault.rename(app.vault.getFileByPath(book + '/refs.bib'), book + '/moved.bib')
+  return true
+}, book)
+await until('书目移走后正文未恢复引用键', () => Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('p'))
+  .some(p => p.textContent === '@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].'))
+await evaluate(async book => { await app.vault.rename(app.vault.getFileByPath(book + '/moved.bib'), book + '/refs.bib'); return true }, book)
+await until('书目恢复后仍未识别引用键', selector => app.workspace.activeLeaf.view.previewMode.containerEl.querySelector(selector)?.textContent === 'Gretton et al. (2008)', citeSelector)
 const formatFile = scope + '/Format.qmd'
 const messyHeading = '## 方法    {#sec-a}', tidyHeading = '## 方法 {#sec-a}'
 const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join('\n')
@@ -716,7 +786,7 @@ assert.deepEqual(await evaluate(() => {
         group.results.some(result => result.entry.definition.control?.key === item.control.key))
     ).map(item => item.control.key).sort()
   } finally { app.setting.close() }
-}), ['autoDiagnostics', 'foldCode', 'numberReferences', 'onSave', 'onType', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
+}), ['autoDiagnostics', 'foldCode', 'numberReferences', 'onSave', 'onType', 'previewCitations', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
 const toggles = (values = []) => evaluate(async values => {
   app.setting.open()
   app.setting.openTabById('quarto-adapter')

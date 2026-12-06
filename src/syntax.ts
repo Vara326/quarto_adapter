@@ -3,6 +3,7 @@ import { bibliographyPaths, emptyRecord, mapping, mergeMetadata, readYaml, scala
 import { multilineShortcode, shortcodeEnd, shortcodeView } from './shortcodes.ts'
 import { documentLanguage, label, type Language } from './language.ts'
 import { kindName, type ReadingNumbers } from './crossrefs.ts'
+import type { CitationLookup } from './citations.ts'
 
 export interface Target {
   id: string
@@ -71,6 +72,7 @@ export interface QuartoDocument {
   variables: Metadata
   projectRoot?: string
   bibliographies: string[]
+  citation?: CitationLookup
   crossrefKinds: Set<string>
   exampleLabels: Set<string>
   targets: Map<string, Target[]>
@@ -90,6 +92,11 @@ export interface QuartoDocument {
 }
 
 export const cellOption = /^(\s*(?:#|\/\/|--|%%?|;)\|) ?(.*)$/
+
+export function proseLine(doc: QuartoDocument, i: number) {
+  return i >= 0 && i < doc.lines.length && !doc.literals.has(i) && !doc.attributes.has(i) && !doc.tableCaptions.has(i) &&
+    !doc.multilineShortcodes.has(i) && !/^\s*(?:$|[#>|]|:{3,}|(?:[-*+]|\d+[.)])\s)/.test(doc.lines[i])
+}
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const trailing = new RegExp('\\s*(' + attributeList.source + ')\\s*#*\\s*$', 'u')
 const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/

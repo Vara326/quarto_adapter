@@ -2,6 +2,9 @@ import { HoverPopover, MarkdownRenderer, type App, type HoverParent } from 'obsi
 import { label } from './language'
 import type { Projection } from './projection'
 import type { Preferences } from './settings'
+import type { Citation } from './citations'
+
+type Preview = { model: Projection, markdown: string, path: string } | { citation: Citation }
 
 interface PopoverControls extends HoverPopover {
   hide(): void
@@ -13,8 +16,7 @@ interface PopoverControls extends HoverPopover {
 const ObsidianPopover = HoverPopover as new (...args: ConstructorParameters<typeof HoverPopover>) => PopoverControls
 
 class ReferencePopover extends ObsidianPopover {
-  constructor(private previews: ReferencePreviews, readonly link: HTMLAnchorElement,
-    private model: Projection, private markdown: string, private path: string) {
+  constructor(private previews: ReferencePreviews, readonly link: HTMLElement, private preview: Preview) {
     super(previews, link, 280)
     this.hoverEl.addClass('qmd-reference-popover')
     link.ownerDocument.addEventListener('keydown', this.dismissOnEscape, true)
@@ -24,6 +26,7 @@ class ReferencePopover extends ObsidianPopover {
     if (event.key !== 'Escape') return
     const path = event.composedPath()
     if (path.includes(this.link) || path.includes(this.hoverEl)) event.stopPropagation()
+    if (this.hoverEl.contains(this.link.ownerDocument.activeElement)) this.link.focus({ preventScroll: true })
     this.hide()
   }
 
@@ -31,7 +34,6 @@ class ReferencePopover extends ObsidianPopover {
     const content = this.hoverEl.createDiv({ cls: 'qmd-reference-preview markdown-rendered', attr: { role: 'tooltip' } })
     content.id = 'qmd-preview-' + crypto.randomUUID()
     this.link.setAttribute('aria-describedby', content.id)
-    this.previews.models.set(content, { path: this.path, model: this.model })
     this.watchResize(this.hoverEl)
     const visibility = new IntersectionObserver(entries => {
       if (!entries[0]?.isIntersecting) this.hide()
@@ -41,12 +43,32 @@ class ReferencePopover extends ObsidianPopover {
     this.register(() => {
       if (this.link.getAttribute('aria-describedby') === content.id) this.link.removeAttribute('aria-describedby')
     })
-    void this.renderContent(content)
+    if ('citation' in this.preview) {
+      const { citation } = this.preview
+      content.addClass('qmd-citation-preview')
+      content.createDiv({ cls: 'qmd-citation-title', text: citation.title || '@' + citation.id })
+      const details = [citation.authors.map(a => a.name).join(', '), citation.year].filter(Boolean).join(' · ')
+      if (details) content.createDiv({ cls: 'qmd-citation-details', text: details })
+      if (citation.title) content.createDiv({ cls: 'qmd-citation-key', text: '@' + citation.id })
+      if (citation.doi) {
+        content.setAttribute('role', 'dialog')
+        content.setAttribute('aria-label', label('文献详情', 'Citation details'))
+        content.createEl('a', { cls: 'external-link', text: citation.doi, href: citation.doi,
+          attr: { target: '_blank', rel: 'noopener noreferrer' } })
+        this.registerDomEvent(content, 'focusin', () => this.setIsFocused(true))
+        this.registerDomEvent(content, 'focusout', event => {
+          if (event.relatedTarget !== this.link && !content.contains(event.relatedTarget as Node | null)) this.setIsFocused(false)
+        })
+      }
+    } else {
+      this.previews.models.set(content, this.preview)
+      void this.renderContent(content, this.preview)
+    }
   }
 
-  private async renderContent(content: HTMLElement) {
+  private async renderContent(content: HTMLElement, { markdown, path }: { markdown: string, path: string }) {
     try {
-      await MarkdownRenderer.render(this.previews.app, this.markdown, content, this.path, this)
+      await MarkdownRenderer.render(this.previews.app, markdown, content, path, this)
       if (this.previews.current !== this) return
       content.querySelector<HTMLElement>(':scope > .callout.is-collapsed > .callout-title')?.click()
       const listing = content.querySelector<HTMLDetailsElement>(':scope > .qmd-cell > details')
@@ -71,28 +93,45 @@ export class ReferencePreviews implements HoverParent {
   constructor(readonly app: App, private prefs: Preferences) {}
 
   attach(link: HTMLAnchorElement, id: string, path: string, getModel: () => Projection | undefined) {
+    this.bind(link, () => this.prefs.previewReferences, () => {
+      const model = getModel(), markdown = model?.preview(id)
+      if (model && markdown) return { model, markdown, path }
+    })
+  }
+
+  attachCitation(link: HTMLElement, id: string, getModel: () => Projection | undefined) {
+    link.tabIndex = 0
+    this.bind(link, () => this.prefs.previewCitations, () => {
+      const doc = getModel()?.doc
+      const citation = doc?.defaults['citations-hover'] !== false && doc?.citation?.(id)
+      if (citation) return { citation }
+    })
+  }
+
+  private bind(link: HTMLElement, enabled: () => boolean, getPreview: () => Preview | undefined) {
     const title = link.title
     const open = (focused: boolean) => {
-      if (!this.prefs.previewReferences) {
+      if (!enabled()) {
         link.title = title
         return
       }
       if (this.current?.link !== link) {
         this.close()
-        const model = getModel(), markdown = model?.preview(id)
-        if (!model || !markdown) {
-          link.title = model?.doc.targets.get(id)?.[0].title || id
+        const preview = getPreview()
+        if (!preview) {
+          link.title = title
           return
         }
         link.removeAttribute('title')
-        this.current = new ReferencePopover(this, link, model, markdown, path)
+        this.current = new ReferencePopover(this, link, preview)
       }
       if (focused) this.current.setIsFocused(true)
     }
     link.onmouseenter = () => open(false)
     link.onfocus = () => open(true)
-    link.onblur = () => {
+    link.onblur = event => {
       if (this.current?.link !== link) return
+      if (this.current.hoverEl.contains(event.relatedTarget as Node | null)) return
       this.current.setIsFocused(false)
       if (!link.matches(':hover') && !this.current.hoverEl.matches(':hover')) this.close()
     }

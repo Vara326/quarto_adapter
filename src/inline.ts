@@ -1,6 +1,8 @@
 import { emptyRecord, metadataValue, type Metadata } from './metadata.ts'
 import { shortcodeEnd } from './shortcodes.ts'
 import { label, type Language } from './language.ts'
+import type { Citation } from './citations.ts'
+import type { QuartoDocument } from './syntax.ts'
 
 export interface Attributes {
   id: string
@@ -61,10 +63,13 @@ export function parseAttributes(source: string): Attributes | null {
 export interface InlinePart {
   from: number
   to: number
-  kind: 'reference' | 'span' | 'link' | 'sup' | 'sub' | 'shortcode' | 'code' | 'raw'
+  kind: 'reference' | 'span' | 'link' | 'sup' | 'sub' | 'shortcode' | 'code' | 'raw' | 'citation' | 'punctuation'
   text: string
   target?: string
   attributes?: Attributes
+  citation?: Citation
+  suppressed?: boolean
+  parenthetical?: boolean
 }
 
 export function crossrefId(id: string, custom?: ReadonlySet<string>) {
@@ -79,6 +84,8 @@ export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, c
 }
 
 const captureAttributes = (name: string) => '(?<' + name + '>' + attributeList.source + ')'
+const bareKey = /[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*/u
+export const bareCitationKey = new RegExp('^' + bareKey.source + '$', 'u')
 const inlinePattern = [
   /\\.|<!--.*?(?:-->|$)|(?<wiki>!?\[\[[^\]]*\]\])|(?<htmlImage><[iI][mM][gG](?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
   /(?<code>(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
@@ -89,12 +96,15 @@ const inlinePattern = [
   /\[(?<span>(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\]/.source + captureAttributes('attrs'),
   /(?<footnote>\[\^[^\s\]]+\]:?|\^\[)/,
   /(?<imageOpen>!(?=\[))/,
-  /@(?:\{(?<bracedId>[^{}\s]+)\}|(?<id>[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*))/u,
+  '@(?:\\{(?<bracedId>[^{}\\s]+)\\}|(?<id>' + bareKey.source + '))',
   /(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
 ].map(pattern => typeof pattern === 'string' ? pattern : pattern.source).join('|')
 
-export function* inlineMatches(text: string) {
-  const tokens = new RegExp(inlinePattern, 'gsu')
+const citationPattern = /<(?<verbatim>a|code|kbd|pre|samp|script|style|textarea)\b(?:[^<>"']|"[^"]*"|'[^']*')*>.*?<\/\k<verbatim>\s*>/.source +
+  '|' + inlinePattern + '|(?<bracket>\\[|\\])'
+
+export function* inlineMatches(text: string, brackets = false) {
+  const tokens = new RegExp(brackets ? citationPattern : inlinePattern, 'gsu')
   let match: RegExpExecArray | null
   while ((match = tokens.exec(text))) {
     const groups = match.groups!
@@ -113,13 +123,25 @@ export function* inlineMatches(text: string) {
   }
 }
 
-export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>): InlinePart[] {
+export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>, custom?: ReadonlySet<string>,
+  doc?: Pick<QuartoDocument, 'citation' | 'exampleLabels' | 'defaults'>): InlinePart[] {
   if (!/[@{~^]/.test(text)) return []
   const parts: InlinePart[] = []
-  for (const { match, to } of inlineMatches(text)) {
+  const brackets: { from: number, index: number, citations: InlinePart[] }[] = []
+  const lookup = doc?.citation
+  for (const { match, to } of inlineMatches(text, !!lookup)) {
     const g = match.groups!
     const from = match.index
-    if (g.codeAttrs) {
+    if (g.bracket === '[' || lookup && g.footnote === '^[') {
+      brackets.push({ from: g.footnote ? -1 : from, index: parts.length, citations: [] })
+    } else if (g.bracket === ']') {
+      const group = brackets.pop()
+      if (group && group.from >= 0 && group.citations.length) {
+        for (const cite of group.citations) cite.parenthetical = true
+        parts.splice(group.index, 0, { from: group.from, to: group.from + 1, kind: 'punctuation', text: '(' })
+        parts.push({ from, to, kind: 'punctuation', text: ')' })
+      }
+    } else if (g.codeAttrs) {
       const attributes = parseAttributes(g.codeAttrs)
       if (attributes) parts.push({ from, to, kind: 'code', text: g.code, attributes })
       else if (/^\{=[\w-]+\}$/.test(g.codeAttrs)) parts.push({ from, to, kind: 'raw', text: g.code })
@@ -131,7 +153,14 @@ export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>,
     } else if (g.id || g.bracedId) {
       const id = g.id ?? g.bracedId
       const target = referenceId(id, targets, custom)
-      if (target) parts.push({ from, to, kind: 'reference', text: id, target })
+      const citation = lookup && !doc?.exampleLabels.has(id) && (doc?.defaults.crossref === false || !crossrefId(id, custom)) && lookup(id)
+      if (citation) {
+        const suppressed = text[from - 1] === '-'
+        const start = suppressed ? from - 1 : from
+        const part: InlinePart = { from: start, to, kind: 'citation', text: text.slice(start, to), citation, suppressed }
+        if (citation.year && (suppressed || citation.authors.length || citation.title)) brackets.at(-1)?.citations.push(part)
+        parts.push(part)
+      } else if (target) parts.push({ from, to, kind: 'reference', text: id, target })
     } else if (g.script) parts.push({ from, to, kind: g.script === '^' ? 'sup' : 'sub', text: g.value })
   }
   return parts

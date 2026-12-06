@@ -179,7 +179,7 @@ export function lintInputs(doc: QuartoDocument, path: string) {
 
 export type LintInputs = ReturnType<typeof lintInputs>
 
-export function resolveLint(inputs: LintInputs, sources: { path: string, entries?: ReadonlyMap<string, string>, complete?: boolean }[],
+export function resolveLint(inputs: LintInputs, sources: { path: string, entries?: ReadonlyMap<string, unknown>, complete?: boolean }[],
   hasReference: (id: string) => boolean, hasFile: (path: string, wiki: boolean) => boolean): LintIssue[] {
   const issues = [...inputs.issues]
   const missing = (locations: Locations, kind: IssueKind, has: (id: string) => boolean) => {

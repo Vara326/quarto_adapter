@@ -1,5 +1,5 @@
 import { around } from 'monkey-around'
-import { MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, type Loc, type MarkdownPostProcessorContext, type TAbstractFile } from 'obsidian'
+import { MarkdownRenderChild, MarkdownRenderer, MarkdownView, Plugin, TFolder, type Loc, type MarkdownPostProcessorContext, type TAbstractFile } from 'obsidian'
 import { renderCell } from './cells'
 import { layoutBlock, tableWidths } from './layout'
 import { Lightboxes } from './lightbox'
@@ -160,10 +160,24 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   const previews = new ReferencePreviews(plugin.app, settings.values)
   plugin.register(() => previews.close())
   plugin.registerEvent(plugin.app.workspace.on('file-open', () => previews.close()))
+  const views = () => plugin.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).filter(v => v instanceof MarkdownView)
+  const refreshPaths = (paths: Set<string>) => {
+    if (!paths.size) return
+    previews.close()
+    for (const view of views()) {
+      const embedded = () => Array.from(view.previewMode.containerEl.querySelectorAll<HTMLElement>('.markdown-preview-sizer'))
+        .some(el => paths.has(renderers.get(el)?.owner.path ?? ''))
+      if (paths.has(view.file?.path ?? '') || embedded()) view.previewMode.rerender(true)
+    }
+  }
   const modelFor = (path: string, source: string) => {
     let model = models.get(path)
     if (model?.source !== source) {
-      model = project(source, projects.forFile(path), path, settings.values)
+      model = project(source, projects.forFile(path), path, settings.values, doc => navigation.bibliography.forReading(doc, path, () => {
+        if (models.get(path) !== model) return
+        models.delete(path)
+        refreshPaths(new Set([path]))
+      }))
       models.delete(path)
       models.set(path, model)
       if (models.size > 6) models.delete(models.keys().next().value!)
@@ -172,7 +186,6 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   }
   const patched = new Set<SectionRenderer>()
   let active = true
-  const views = () => plugin.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).filter(v => v instanceof MarkdownView)
   const refresh = (force = true) => {
     previews.close()
     models.clear()
@@ -180,21 +193,25 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   }
   plugin.register(projects.onChange(refresh))
   plugin.register(settings.onChange('reading', key => {
-    if (key === 'previewReferences') previews.close()
+    if (key === 'previewReferences' || key === 'previewCitations') previews.close()
     else refresh(false)
   }))
-  const refreshDiagram = (file: TAbstractFile, oldPath?: string) => {
-    if (!Array.from(models.values()).some(model => model.diagramFiles.has(file.path) || oldPath && model.diagramFiles.has(oldPath))) return
-    for (const view of views()) {
-      const used = view.file && models.get(view.file.path)?.diagramFiles
-      if (used?.has(file.path) || (oldPath && used?.has(oldPath))) view.previewMode.rerender(true)
+  const refreshResource = (file: TAbstractFile, oldPath?: string) => {
+    const paths = new Set<string>()
+    for (const [path, model] of models) {
+      if (model.doc.bibliographies.some(bib => bib === file.path || bib === oldPath || file instanceof TFolder &&
+        (bib.startsWith(file.path + '/') || oldPath && bib.startsWith(oldPath + '/')))) {
+        models.delete(path)
+        paths.add(path)
+      } else if (model.diagramFiles.has(file.path) || oldPath && model.diagramFiles.has(oldPath)) paths.add(path)
     }
+    refreshPaths(paths)
   }
   const vault = plugin.app.vault
-  plugin.registerEvent(vault.on('modify', refreshDiagram))
-  plugin.registerEvent(vault.on('create', refreshDiagram))
-  plugin.registerEvent(vault.on('delete', refreshDiagram))
-  plugin.registerEvent(vault.on('rename', refreshDiagram))
+  plugin.registerEvent(vault.on('modify', refreshResource))
+  plugin.registerEvent(vault.on('create', refreshResource))
+  plugin.registerEvent(vault.on('delete', refreshResource))
+  plugin.registerEvent(vault.on('rename', refreshResource))
   const attach = () => {
     if (!active) return
     for (const view of views()) {
@@ -246,6 +263,9 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
         const targets = currentModel()?.doc.targets.get(id)
         navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, targets?.length === 1 ? targets[0].line : undefined)
       }
+    }
+    if (!container) for (const link of el.querySelectorAll<HTMLElement>('[data-qmd-cite]')) {
+      previews.attachCitation(link, link.dataset.qmdCite!, currentModel)
     }
     for (const link of el.querySelectorAll<HTMLAnchorElement>('a[data-qmd-resource]')) {
       link.onclick = event => {

@@ -1,8 +1,9 @@
 import { conditionLabel, inlineParts, readingVisibility, type Attributes, type InlinePart } from './inline.ts'
-import { blockTitle, parseDocument, type DivBlock, type QuartoDocument } from './syntax.ts'
+import { blockTitle, parseDocument, proseLine, type DivBlock, type QuartoDocument } from './syntax.ts'
 import { mapping, resolvePath, scalar, type ProjectContext } from './metadata.ts'
 import { shortcodeEnd, shortcodeView } from './shortcodes.ts'
 import { readingNumbers } from './crossrefs.ts'
+import { shortAuthors, type Citation, type CitationLookup } from './citations.ts'
 import type { Preferences } from './settings.ts'
 
 export function escapeHtml(text: string) {
@@ -61,9 +62,29 @@ function referenceGroup(text: string, parts: InlinePart[], index: number, doc: Q
   return { from, to: first.to, html, index }
 }
 
+function renderCitation(text: string, part: InlinePart, entry: Citation) {
+  const { id, year, title, doi } = entry
+  const author = shortAuthors(entry) || title
+  let display = part.text, to = part.to
+  if (year && (author || part.suppressed)) {
+    if (part.suppressed) display = year
+    else if (part.parenthetical) display = author + ' ' + year
+    else {
+      const locator = /^[ \t]+\[((?:[\p{L}.]+\s+)?\d[\p{L}\d.,: –—-]*)\](?![([{])/u.exec(text.slice(to))
+      display = author + ' (' + year + (locator ? ', ' + locator[1] : '') + ')'
+      if (locator) to += locator[0].length
+    }
+  }
+  const tag = doi ? 'a' : 'span'
+  const href = doi ? ' href="' + escapeHtml(doi) + '" target="_blank" rel="noopener noreferrer"' : ''
+  const html = '<' + tag + ' class="qmd-citation" data-qmd-cite="' + escapeHtml(id) + '" title="' + escapeHtml(title || '@' + id) + '"' + href + '>' +
+    escapeHtml(display) + '</' + tag + '>'
+  return { html: html.replaceAll('|', '&#124;'), to }
+}
+
 export function projectInline(text: string, doc: QuartoDocument) {
   if (!/[@{~^]/.test(text)) return text
-  const parts = inlineParts(text, doc.targets, doc.crossrefKinds)
+  const parts = inlineParts(text, doc.targets, doc.crossrefKinds, doc)
   let output = '', end = 0
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i]
@@ -75,7 +96,13 @@ export function projectInline(text: string, doc: QuartoDocument) {
       continue
     }
     output += text.slice(end, p.from)
-    if (p.kind === 'shortcode') {
+    if (p.citation) {
+      const rendered = renderCitation(text, p, p.citation)
+      output += rendered.html
+      end = rendered.to
+      continue
+    } else if (p.kind === 'punctuation') output += p.text
+    else if (p.kind === 'shortcode') {
       const view = shortcodeView(p.text, doc)
       const label = escapeHtml(view.text.replace(/\s*[\r\n]+\s*/g, ' ')).replace(/\|/g, '&#124;')
       if (view.kind === 'kbd') output += '<kbd class="qmd-kbd">' + label + '</kbd>'
@@ -124,6 +151,7 @@ function sectionLeadEnd(doc: QuartoDocument, start: number) {
 }
 
 function projectLine(text: string, doc: QuartoDocument, path?: string) {
+  if (/^ {0,3}\[(?!\^)(?:\\.|[^\]\\])+\]:/.test(text)) return text
   const raw = text.trim()
   if (path && raw.startsWith('{{<') && shortcodeEnd(raw, 0) === raw.length) {
     const view = shortcodeView(raw, doc)
@@ -137,6 +165,25 @@ function projectLine(text: string, doc: QuartoDocument, path?: string) {
   return projectInline(text, doc)
 }
 
+function citationParagraphs(doc: QuartoDocument) {
+  const projected = new Map<number, string>()
+  if (!doc.citation) return projected
+  const prose = (i: number) => proseLine(doc, i) && !doc.images.has(i) && !doc.tableHeaders.has(i) &&
+    !doc.lines[i].includes('{{<') && !/^ {0,3}\[[^\]]+\]:/.test(doc.lines[i])
+  for (let start = doc.bodyStart; start < doc.lines.length; start++) {
+    if (!prose(start) || !prose(start + 1)) continue
+    let end = start + 2
+    while (prose(end)) end++
+    const paragraph = doc.lines.slice(start, end).join('\n')
+    if (paragraph.includes('@')) {
+      const rendered = projectInline(paragraph, doc).split('\n')
+      if (rendered.length === end - start) rendered.forEach((line, i) => projected.set(start + i, line))
+    }
+    start = end - 1
+  }
+  return projected
+}
+
 function signature(text: string) {
   if (!text) return ''
   let hash = 0
@@ -144,12 +191,15 @@ function signature(text: string) {
   return '-' + (hash >>> 0).toString(36)
 }
 
-export function project(source: string, context?: ProjectContext, path?: string, prefs?: Pick<Preferences, 'numberReferences' | 'foldCode' | 'zoomImages'>): Projection {
+export function project(source: string, context?: ProjectContext, path?: string, prefs?: Pick<Preferences, 'numberReferences' | 'foldCode' | 'zoomImages'>,
+  citations?: (doc: QuartoDocument) => CitationLookup | undefined): Projection {
   const doc = parseDocument(source, context, path)
+  if (doc.defaults.citeproc !== false && source.includes('@') && (doc.bibliographies.length || doc.metadata.references)) doc.citation = citations?.(doc)
   if (prefs?.foldCode) doc.defaults['code-fold'] ??= true
   if (prefs?.zoomImages) doc.defaults.lightbox ??= true
   if (prefs?.numberReferences !== false && doc.defaults.crossref !== false) doc.numbering = readingNumbers(doc)
   const references = doc.numbering?.references
+  const paragraphs = citationParagraphs(doc)
   const captionStarts = new Map<number, string>()
   const tableCaptionLines = new Set(doc.tableHeaders.values())
   for (const block of doc.divs.values()) {
@@ -252,7 +302,7 @@ export function project(source: string, context?: ProjectContext, path?: string,
         const number = doc.numbering?.headings.get(i)
         if (number) line = line.replace(/^ {0,3}#{1,6}\s+/, start => start + number + ' ')
       }
-      line = projectLine(line, doc, path)
+      line = paragraphs.get(i) ?? projectLine(line, doc, path)
       if (captionStarts.has(i)) line = escapeHtml(captionStarts.get(i)!) + line
       if (doc.tableHeaders.has(i)) {
         const caption = doc.tableHeaders.get(i)
