@@ -2,12 +2,17 @@ const accents: Record<string, string> = {
   "'": '\u0301', "`": '\u0300', '"': '\u0308', '^': '\u0302', '~': '\u0303', '=': '\u0304',
   '.': '\u0307', u: '\u0306', v: '\u030c', H: '\u030b', c: '\u0327', k: '\u0328', r: '\u030a'
 }
+const letters: Record<string, string> = {
+  ae: 'æ', AE: 'Æ', oe: 'œ', OE: 'Œ', aa: 'å', AA: 'Å', o: 'ø', O: 'Ø',
+  l: 'ł', L: 'Ł', ss: 'ß', i: 'ı', j: 'ȷ'
+}
 
 export function bibText(value = '') {
   return value
     .replace(/\\(?:textit|textbf|textsc|texttt|emph|mbox|mathrm|textrm|url)\s*(?=\{)/g, '')
     .replace(/\\(?:([`'"^~=.])\s*\{?|([uvHckr])(?:\s*\{|\s+))([a-zA-Z])\}?/g,
       (_, symbol: string, command: string, letter: string) => (letter + accents[symbol ?? command]).normalize('NFC'))
+    .replace(/\\(ae|AE|oe|OE|aa|AA|o|O|l|L|ss|i|j)(?![a-zA-Z])(?:\{\}|[ \t]+)?/g, (_, name: string) => letters[name])
     .replace(/\\([&%$#_{}~])|[{}]|~/g, (match, escaped?: string) => escaped ?? (match === '~' ? ' ' : ''))
     .replace(/\s+/g, ' ').trim()
 }
@@ -50,10 +55,12 @@ function closingDelimiter(text: string, start: number, end: string, entry = fals
     else if (c === '{') depth++
     else if (depth && c === '}') depth--
     else if (entry && !depth && c === '"') quoted = !quoted
-    else if (entry && !depth && !quoted && c === '%' && (i === start || /\s/.test(text[i - 1]))) {
-      const next = text.indexOf('\n', i)
-      if (next < 0) break
-      i = next
+    else if (entry && !depth && !quoted && c === '%' && (i === start || /[\s,]/.test(text[i - 1]))) {
+      const next = /[\r\n]/g
+      next.lastIndex = i
+      const newline = next.exec(text)?.index ?? -1
+      if (newline < 0) break
+      i = newline
     }
   }
   return text.length
@@ -61,7 +68,7 @@ function closingDelimiter(text: string, start: number, end: string, entry = fals
 
 function readFields(body: string, strings: Map<string, string>) {
   const fields = new Map<string, string>()
-  const separator = /[\s,]+|%[^\n]*/y
+  const separator = /[\s,]+|%[^\r\n]*/y
   const field = /([\w:-]+)\s*=\s*/y
   const bare = /[^\s#,{}()]+/y
   const join = /\s*#\s*/y

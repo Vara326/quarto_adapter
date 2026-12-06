@@ -1,5 +1,6 @@
 import type { TFile, Vault } from 'obsidian'
 import { bibAuthors, bibText, readBibTeX } from './bibtex.ts'
+import { crossrefId } from './inline.ts'
 import { mapping, scalar, yamlValue } from './metadata.ts'
 import type { QuartoDocument } from './syntax.ts'
 
@@ -16,25 +17,51 @@ interface Bibliography { entries: Map<string, Citation>, complete: boolean }
 type Library = Bibliography | undefined
 export type CitationLookup = (id: string) => Citation | undefined
 
+export const isBibliographyPath = (path: string) => /\.(?:bib(?:tex|latex)?|json|ya?ml)$/i.test(path)
+
+const transliterations: Record<string, string> = { æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', ß: 'ss' }
+
 function searchable(value: string) {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[’‘]/g, "'").replace(/[æœøłß]/g, letter => transliterations[letter])
 }
 
-function doiUrl(value: string) {
+function searchWords(query: string) {
+  return searchable(query).replace(/，|,(?=\s)/g, ' ').trim().split(/\s+/)
+}
+
+function matchesWords(search: string, words: string[]) {
+  return words.length === 1 ? search.includes(words[0]) : words.every(word => search.includes(word))
+}
+
+export function matchesCitation(citation: Citation, query: string) {
+  return matchesWords(citation.search, searchWords(query))
+}
+
+function doiUrl(value?: string) {
+  if (!value) return
   const id = value.trim().replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/i, '')
   if (!/^10\.\d{4,9}\/[^\s\\\u0000-\u001f\u007f]+$/u.test(id)) return
   return 'https://doi.org/' + id.replace(/[#?]/g, c => encodeURIComponent(c))
 }
 
+const cslEntities: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }
+
 function cslText(value: unknown) {
-  return scalar(value)?.replace(/<\/?(?:i|b|sub|sup|sc)>|<span class="(?:nocase|nodecor)">|<\/span>/gi, '')
+  return scalar(value)?.replace(/<\/?(?:i|b|sub|sup|sc)\s*>|<\/?span(?:\s[^<>]*)?>/gi, '')
+    .replace(/&(amp|quot|apos|lt|gt|nbsp|#\d+|#x[\da-f]+);/gi, (match, name: string) => {
+      const entity = name.toLowerCase()
+      if (!entity.startsWith('#')) return cslEntities[entity]
+      const code = entity.startsWith('#x') ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1))
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match
+    })
     .replace(/\s+/g, ' ').trim() ?? ''
 }
 
 function citation(id: string, title: string, authors: Author[], date?: string, doi?: string): Citation {
   const year = date?.match(/(?:^|[^\d])(\d{4}[a-z]?)(?!\d)/i)?.[1] ?? ''
   const search = searchable([id, title, ...authors.map(a => a.name), year].join('\n'))
-  return { id, title, authors, year, doi: doi && doiUrl(doi), search }
+  return { id, title, authors, year, doi, search }
 }
 
 export function shortAuthors({ authors }: Citation) {
@@ -61,6 +88,13 @@ function cslAuthors(value: unknown): Author[] {
   })
 }
 
+function cslDate(value: unknown) {
+  const first = Array.isArray(value) ? value[0] : value
+  const date = mapping(first), parts = date['date-parts']
+  const start = Array.isArray(parts) && Array.isArray(parts[0]) ? parts[0][0] : undefined
+  return scalar(start ?? date.year ?? date.literal ?? date.raw ?? first)
+}
+
 function cslEntries(data: unknown): Library {
   const records = Array.isArray(data) ? data : mapping(data).references
   if (!Array.isArray(records)) return
@@ -71,10 +105,8 @@ function cslEntries(data: unknown): Library {
     const key = scalar(id)
     if (!key) { complete = false; continue }
     if (entries.has(key)) continue
-    const date = mapping(issued), parts = date['date-parts']
-    const start = Array.isArray(parts) && Array.isArray(parts[0]) ? parts[0][0] : undefined
     entries.set(key, citation(key, cslText(title), cslAuthors(author),
-      scalar(start ?? date.literal ?? date.raw ?? issued) ?? scalar(year), scalar(DOI) ?? scalar(URL)))
+      cslDate(issued) ?? scalar(year), doiUrl(scalar(DOI)) ?? doiUrl(scalar(URL))))
   }
   return { entries, complete }
 }
@@ -83,7 +115,8 @@ function bibEntries(text: string): Bibliography {
   const entries = new Map<string, Citation>()
   const complete = readBibTeX(text, (id, fields) => {
     if (entries.has(id)) return
-    const doi = (fields.get('doi') ?? fields.get('url'))?.replace(/\\([_%&#])/g, '$1')
+    const fieldDoi = (name: string) => doiUrl(fields.get(name)?.replace(/\\([_%&#])/g, '$1'))
+    const doi = fieldDoi('doi') ?? fieldDoi('url')
     entries.set(id, citation(id, bibText(fields.get('title')), bibAuthors(fields.get('author')), fields.get('year') || fields.get('date'), doi))
   })
   return { entries, complete }
@@ -123,12 +156,13 @@ export class Bibliographies {
     return cached.data
   }
 
-  private libraries(doc: QuartoDocument, path: string) {
-    const files = doc.bibliographies.map(path => {
-      const source = /\.(?:bib(?:tex|latex)?|json|ya?ml)$/i.test(path) && !/^(?:[\w+.-]+:|\/\/|\.\.\/|\\)/.test(path) && this.vault.getFileByPath(path)
+  private libraries(doc: QuartoDocument, path: string, preferLast: boolean) {
+    const paths = preferLast ? [...doc.bibliographies].reverse() : doc.bibliographies
+    const files = paths.map(path => {
+      const source = isBibliographyPath(path) && !/^(?:[\w+.-]+:|\/\/|\.\.\/|\\)/.test(path) && this.vault.getFileByPath(path)
       return { path, data: source ? this.read(source) : undefined }
     })
-    const references = doc.metadata.references
+    const references = doc.defaults.references
     if (references !== undefined) {
       let data: Library
       if (references && typeof references === 'object') {
@@ -140,13 +174,13 @@ export class Bibliographies {
     return files
   }
 
-  sources(doc: QuartoDocument, file: TFile) {
-    return Promise.all(this.libraries(doc, file.path).map(async ({ path, data }) => ({ path, ...await data })))
+  sources(doc: QuartoDocument, file: TFile, preferLast = false) {
+    return Promise.all(this.libraries(doc, file.path, preferLast).map(async ({ path, data }) => ({ path, ...await data })))
   }
 
   forReading(doc: QuartoDocument, path: string, refresh: () => void): CitationLookup | undefined {
     const entries: Map<string, Citation>[] = [], pending: Promise<Library>[] = []
-    for (const { data } of this.libraries(doc, path)) {
+    for (const { data } of this.libraries(doc, path, true)) {
       if (data instanceof Promise) pending.push(data)
       else if (data?.entries.size) entries.push(data.entries)
     }
@@ -160,18 +194,23 @@ export class Bibliographies {
   }
 
   async suggestions(doc: QuartoDocument, file: TFile, query: string, limit: number) {
-    const found = new Set<string>(), words = searchable(query).trim().split(/\s+/)
+    if (limit <= 0) return []
+    const words = searchWords(query), term = words[0]
     const matches: { id: string, title: string, path: string, citation: Citation }[][] = [[], [], []]
-    for (const { path, entries } of await this.sources(doc, file)) {
+    const found = new Set<string>()
+    for (const { path, entries } of await this.sources(doc, file, true)) {
       if (!entries) continue
       for (const [id, entry] of entries) {
         if (found.has(id)) continue
         found.add(id)
-        if (!words.every(word => entry.search.includes(word))) continue
-        const key = id.toLowerCase()
-        const rank = words.length === 1 && key === words[0] ? 0 : words.length === 1 && key.startsWith(words[0]) ? 1 : 2
-        if (matches[rank].length < limit) matches[rank].push({ id, title: entry.title, path, citation: entry })
-        if (!query && matches[1].length >= limit) return matches[1]
+        const search = entry.search
+        if (!matchesWords(search, words)) continue
+        const prefix = words.length === 1 && search.startsWith(term)
+        const rank = prefix ? (search[term.length] === '\n' ? 0 : 1) : 2
+        if (matches[rank].length >= limit || /[{}\s]/u.test(id)) continue
+        if (doc.exampleLabels.has(id) || doc.defaults.crossref !== false && crossrefId(id, doc.crossrefKinds)) continue
+        matches[rank].push({ id, title: entry.title, path, citation: entry })
+        if (!term && matches[1].length === limit) return matches[1]
       }
     }
     return matches.flat().slice(0, limit)

@@ -84,8 +84,10 @@ export function referenceId(id: string, targets: ReadonlyMap<string, unknown>, c
 }
 
 const captureAttributes = (name: string) => '(?<' + name + '>' + attributeList.source + ')'
-const bareKey = /[\p{L}\p{M}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{M}\p{N}_]+)*/u
+const bareKey = /[\p{L}\p{N}_]+(?:[:.#$%&+?<>~/-][\p{L}\p{N}_]+)*/u
 export const bareCitationKey = new RegExp('^' + bareKey.source + '$', 'u')
+export const citationAfterWord = (text: string, at: number) =>
+  /[\p{L}\p{M}\p{N}_.@]$/u.test(text.slice(Math.max(0, at - 2), at))
 const inlinePattern = [
   /\\.|<!--.*?(?:-->|$)|(?<wiki>!?\[\[[^\]]*\]\])|(?<htmlImage><[iI][mM][gG](?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
   /(?<code>(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
@@ -104,11 +106,11 @@ const citationPattern = /<(?<verbatim>a|code|kbd|pre|samp|script|style|textarea)
   '|' + inlinePattern + '|(?<bracket>\\[|\\])'
 
 export function* inlineMatches(text: string, brackets = false) {
-  const tokens = new RegExp(brackets ? citationPattern : inlinePattern, 'gsu')
+  const tokens = brackets ? new RegExp(citationPattern, 'gisu') : new RegExp(inlinePattern, 'gsu')
   let match: RegExpExecArray | null
   while ((match = tokens.exec(text))) {
     const groups = match.groups!
-    const insideWord = (groups.id || groups.bracedId) && /[\p{L}\p{M}\p{N}_.@]$/u.test(text.slice(Math.max(0, match.index - 2), match.index))
+    const insideWord = (groups.id || groups.bracedId) && citationAfterWord(text, match.index)
     const repeatedScript = groups.script && /[~^]/.test(text.charAt(match.index - 1))
     if (insideWord || repeatedScript) {
       tokens.lastIndex = match.index + 1
@@ -129,9 +131,11 @@ export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>,
   const parts: InlinePart[] = []
   const brackets: { from: number, index: number, citations: InlinePart[] }[] = []
   const lookup = doc?.citation
+  let escapedDash = -1
   for (const { match, to } of inlineMatches(text, !!lookup)) {
     const g = match.groups!
     const from = match.index
+    if (match[0] === '\\-') escapedDash = from + 1
     if (g.bracket === '[' || lookup && g.footnote === '^[') {
       brackets.push({ from: g.footnote ? -1 : from, index: parts.length, citations: [] })
     } else if (g.bracket === ']') {
@@ -153,9 +157,9 @@ export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>,
     } else if (g.id || g.bracedId) {
       const id = g.id ?? g.bracedId
       const target = referenceId(id, targets, custom)
-      const citation = lookup && !doc?.exampleLabels.has(id) && (doc?.defaults.crossref === false || !crossrefId(id, custom)) && lookup(id)
-      if (citation) {
-        const suppressed = text[from - 1] === '-'
+      const citation = lookup?.(id)
+      if (citation && !doc?.exampleLabels.has(id) && (doc?.defaults.crossref === false || !crossrefId(id, custom))) {
+        const suppressed = text[from - 1] === '-' && escapedDash !== from - 1 && !citationAfterWord(text, from - 1)
         const start = suppressed ? from - 1 : from
         const part: InlinePart = { from: start, to, kind: 'citation', text: text.slice(start, to), citation, suppressed }
         if (citation.year && (suppressed || citation.authors.length || citation.title)) brackets.at(-1)?.citations.push(part)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Bibliographies, shortAuthors } from '../src/citations.ts'
+import { bareCitationKey } from '../src/inline.ts'
 import { project } from '../src/projection.ts'
 import { parseDocument } from '../src/syntax.ts'
 
@@ -36,6 +37,7 @@ test('按题名、全部作者、年份或键检索 BibTeX 和 BibLaTeX，保留
   assert.equal(shortAuthors(item.citation), 'Gretton et al.')
   assert.deepEqual(item.citation.authors.map(a => a.name), ['Arthur Gretton', 'Olivier Bousquet', 'Research and Development, Ltd.'])
   assert.equal(item.citation.doi, 'https://doi.org/10.1000/example(1)')
+  assert.equal((await search('Gretton, Arthur 2005'))[0].id, 'g:05')
   const [accent] = await search('muller Maria')
   assert.equal(shortAuthors(accent.citation), 'de la Cruz & Müller')
   assert.equal(accent.title, 'An inch is 1" or 2.54 cm')
@@ -48,20 +50,25 @@ test('按题名、全部作者、年份或键检索 BibTeX 和 BibLaTeX，保留
 test('CSL 的结构化日期及姓名可检索，内嵌条目优先，同一引用键只出现一次', async () => {
   const { bibliographies } = library({
     'refs.json': JSON.stringify([{ id: 'c', title: 'External', issued: { 'date-parts': [[1990]] } },
-      { id: 'other', title: 'Another', author: [{ literal: '团队' }], issued: { raw: '2020-04' } }]),
-    'refs.yaml': 'references: [{id: c, title: Duplicate}, {id: cn, title: 中文题名, author: [{family: 李}, {family: 张}, {family: 吴}], issued: 2014}]'
+      { id: 'other', title: '<span style="font-variant:small-caps;">&#xC9;tude</span> &amp; analysis',
+        author: [{ literal: '团队' }], issued: { raw: '2020-04' } },
+      { id: 'cn', title: 'Earlier duplicate' }]),
+    'refs.yaml': 'references: [{id: c, title: Duplicate}, {id: cn, title: 中文题名, author: [{family: 李}, {family: 张}, {family: 吴}], issued: [{year: 2014, month: 10}]}]'
   })
   const doc = parseDocument(['---', 'bibliography: [refs.json, refs.yaml]', 'references:', '  - id: c', '    title: Local',
     '    author: [{given: Ludwig, family: Beethoven, non-dropping-particle: van}]', '    issued: {date-parts: [[2007, 12, 1]]}',
-    '    DOI: "doi:10.1000/local"', '---'].join('\n'))
+    '    DOI: ""', '    URL: https://doi.org/10.1000/local', '---'].join('\n'))
   const search = query => bibliographies.suggestions(doc, note, query, 40)
   const [local] = await search('2007 ludwig')
   assert.equal(local.path, note.path)
   assert.deepEqual([local.title, shortAuthors(local.citation), local.citation.doi], ['Local', 'van Beethoven', 'https://doi.org/10.1000/local'])
   assert.deepEqual(await search('External'), [])
-  assert.deepEqual((await search('')).map(item => item.id), ['c', 'other', 'cn'])
+  assert.deepEqual((await search('')).map(item => item.id), ['c', 'cn', 'other'])
   assert.equal((await search('团队 2020'))[0].id, 'other')
+  assert.equal((await search('Etude &'))[0].title, 'Étude & analysis')
   assert.equal(shortAuthors((await search('中文 2014'))[0].citation), '李等')
+  assert.deepEqual(await search('Earlier'), [])
+  assert.equal(bibliographies.forReading(doc, note.path, assert.fail)('cn').year, '2014')
 })
 
 test('阅读视图区分叙述、括号、页码和省略作者的引用，未解析的键和原稿保持可读', async () => {
@@ -110,4 +117,49 @@ test('有限候选优先显示准确的键，含标点的键和不完整的元�
   assert.match(model.text.split('\n').at(-1), /^<span .*data-qmd-cite="fig--last"[^>]*>@\{fig--last\}<\/span>$/)
   const matches = await bibliographies.suggestions(model.doc, note, 'key', 1)
   assert.deepEqual(matches.map(item => item.id), ['key'])
+})
+
+test('识别带 TeX 字母和弯引号的作者，补全不会插入无效键或保留给交叉引用的键', async () => {
+  const { bibliographies } = library({
+    'tex.bib': String.raw`@article{other, title = {García and collaborators}, author = {{O’Connor} and S{\o}ren and L{\oe}we and Stra{\ss}e},
+  abstract = {A long field with {nested quotes}, "text", and @ in the title.}, year=2020}
+@article{García, title = {Numeric methods},% } ignored
+  year = 2010}`
+  })
+  const doc = parseDocument(['---', 'bibliography: tex.bib', 'references:',
+    '  - {id: fig-demo, title: Test}', '  - {id: bad key, title: Test}', '---'].join('\n'))
+  const search = (query, limit = 40) => bibliographies.suggestions(doc, note, query, limit)
+  const [item] = await search("O'Connor Soren Loewe Strasse")
+  assert.deepEqual(item.citation.authors.map(author => author.name), ['O’Connor', 'Søren', 'Lœwe', 'Straße'])
+  assert.equal((await search('garcia', 1))[0].id, 'García')
+  assert.equal((await search('2010', 1))[0].id, 'García')
+  assert.deepEqual(await search('Test'), [])
+})
+
+test('正文、列表和引用块保留省略作者及罗马数字页码，HTML 链接和代码保留原文', () => {
+  const { bibliographies } = library({})
+  const lines = ['---', 'references: [{id: work, author: [{family: Doe}], issued: [{year: 2001}]}]', '---', '',
+    '-@work [p. 2]; @work [pp. iv, vi–xi]; foo-@work.', '', '- [see @work,',
+    '  p. 4; -@work]', '', '> [see @work,', '> p. 8; -@work]', '',
+    '<CODE>@work</Code> and <A href="https://example.com">@work</A>', '', '\\-@work']
+  const source = lines.join('\r\n')
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  const rendered = model.text.split('\n')
+  assert.equal(rendered.length, lines.length)
+  assert.deepEqual(rendered.slice(4).map(line => line.replace(/<span\b[^>]*>|<\/span>/g, '')), [
+    '(2001, p. 2); Doe (2001, pp. iv, vi–xi); foo-Doe (2001).', '', '- (see Doe 2001,',
+    '  p. 4; 2001)', '', '> (see Doe 2001,', '> p. 8; 2001)', '', lines[12], '', '\\-Doe (2001)'
+  ])
+  assert.equal(model.offsets[10], lines.slice(0, 10).join('\r\n').length + 2)
+})
+
+test('分解形式的 Unicode 引用键使用 Pandoc 要求的花括号', () => {
+  const { bibliographies } = library({})
+  const key = 'e\u0301tude'
+  const source = '---\nreferences: [{id: ' + key + ', title: Étude, issued: 2021}]\n---\n\n@' + key + ' @{' + key + '}'
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  assert.equal(bareCitationKey.test(key), false)
+  assert.equal(bareCitationKey.test(key.normalize('NFC')), true)
+  assert.ok(model.text.split('\n').at(-1).startsWith('@' + key + ' <span'))
+  assert.equal((model.text.match(/data-qmd-cite=/g) ?? []).length, 1)
 })

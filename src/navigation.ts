@@ -4,8 +4,8 @@ import { EditorSuggest, FuzzySuggestModal, MarkdownView, Notice, parseLinktext, 
 import { isQmd, NoteIndex, type Destination } from './indexing'
 import type { ProjectFiles } from './projects'
 import { resolvePath, type ProjectContext } from './metadata'
-import { Bibliographies, shortAuthors, type Citation } from './citations'
-import { bareCitationKey, crossrefId, inlineMatches } from './inline'
+import { Bibliographies, matchesCitation, shortAuthors, type Citation } from './citations'
+import { bareCitationKey, citationAfterWord, inlineMatches } from './inline'
 import { parseDocument, type QuartoDocument } from './syntax'
 import { label } from './language'
 import type { Preferences } from './settings'
@@ -23,7 +23,7 @@ class DestinationPicker extends FuzzySuggestModal<Destination> {
 interface ReferenceItem { id: string, title: string, path: string, citation?: Citation }
 
 class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
-  private inserted = new WeakMap<Editor, { line: number, start: number, key: string }>()
+  private inserted = new WeakMap<Editor, { file: TFile, line: number, start: number, key: string }>()
   constructor(plugin: Plugin, private index: NoteIndex, private prefs: Preferences, private bibliography: Bibliographies,
     private document: (editor: Editor, file: TFile) => QuartoDocument) {
     super(plugin.app)
@@ -32,15 +32,17 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
     if (!file || !isQmd(file.path) || !this.prefs.suggestLabels && !this.prefs.suggestCitations) return null
     const line = editor.getLine(cursor.line), before = line.slice(0, cursor.ch)
     const at = before.lastIndexOf('@')
-    if (at < 0 || !/(?:^|[\s[(;，。；（、])-?$/u.test(before.slice(0, at))) return null
+    if (at < 0 || citationAfterWord(before, at)) return null
     const tail = before.slice(at + 1), selected = this.inserted.get(editor)
-    if (selected?.line === cursor.line && selected.start === at + 1 && tail.startsWith(selected.key) &&
+    if (selected?.file === file && selected.line === cursor.line && selected.start === at + 1 && tail.startsWith(selected.key) &&
       /^[\s,.)，]/.test(tail.slice(selected.key.length))) return null
-    if (tail !== selected?.key) this.inserted.delete(editor)
+    if (selected && (selected.file !== file || tail !== selected.key)) this.inserted.delete(editor)
     const query = tail.replace(/^\{/, '')
     if (!/^[\p{L}\p{M}\p{N}_:.#$%&+?<>~/’'(),， -]*$/u.test(query) || /^\s/.test(query) ||
-      !this.prefs.suggestCitations && query.includes(' ') || this.document(editor, file).literals.has(cursor.line)) return null
-    for (const { match, to } of inlineMatches(line)) {
+      !this.prefs.suggestCitations && query.includes(' ')) return null
+    const doc = this.document(editor, file)
+    if (doc.literals.has(cursor.line) || at >= (doc.attributes.get(cursor.line)?.from ?? line.length)) return null
+    for (const { match, to } of inlineMatches(line, true)) {
       if (match.index >= at) break
       if (to > at) return null
     }
@@ -52,10 +54,9 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
     if (!this.prefs.suggestCitations) return labels
     const doc = this.document(editor, file)
     const citations = await this.bibliography.suggestions(doc, file, query, 40)
-    const bibliographic = new Set(citations.filter(item => doc.defaults.crossref === false || !crossrefId(item.id, doc.crossrefKinds)).map(item => item.id))
+    const bibliographic = new Set(citations.map(item => item.id))
     const targets = labels.filter(item => !bibliographic.has(item.id))
-    const distinct = citations.filter(item => !targets.some(target => target.id === item.id))
-    return [...targets.slice(0, Math.max(20, 40 - distinct.length)), ...distinct].slice(0, 40)
+    return [...targets.slice(0, Math.max(20, 40 - citations.length)), ...citations].slice(0, 40)
   }
   renderSuggestion(item: ReferenceItem, el: HTMLElement) {
     if (item.citation) {
@@ -73,9 +74,10 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
   }
   selectSuggestion(item: ReferenceItem) {
     const ctx = this.context
-    if (!ctx) return
+    if (!ctx || !(item.citation ? this.prefs.suggestCitations : this.prefs.suggestLabels)) return
     const trigger = this.onTrigger(ctx.editor.getCursor(), ctx.editor, ctx.file)
     if (!trigger || trigger.start.line !== ctx.start.line || trigger.start.ch !== ctx.start.ch) return
+    if (!(item.citation ? matchesCitation(item.citation, trigger.query) : item.id.toLowerCase().includes(trigger.query.toLowerCase()))) return
     const line = ctx.editor.getLine(ctx.start.line), braced = line[ctx.start.ch] === '{'
     const key = braced || item.citation && !bareCitationKey.test(item.id) ? '{' + item.id + '}' : item.id
     const end = { ...trigger.end }
@@ -83,7 +85,7 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
       if (match.index === ctx.start.ch - 1 && (match.groups?.id || match.groups?.bracedId)) end.ch = Math.max(end.ch, to)
     }
     if (braced && end.ch === trigger.end.ch && line[end.ch] === '}') end.ch++
-    this.inserted.set(ctx.editor, { line: ctx.start.line, start: ctx.start.ch, key })
+    this.inserted.set(ctx.editor, { file: ctx.file, line: ctx.start.line, start: ctx.start.ch, key })
     ctx.editor.replaceRange(key, ctx.start, end)
   }
 }
@@ -105,7 +107,8 @@ export class Navigation {
     const go = this.go.bind(this)
     plugin.registerEditorSuggest(new ReferenceSuggest(plugin, this.index, this.prefs, this.bibliography, (editor, file) => {
       const active = this.editorDocuments.get(editor)
-      return active?.path === file.path ? active.doc : parseDocument(editor.getValue(), this.projects.forFile(file.path), file.path)
+      const context = this.projects.forFile(file.path)
+      return active?.path === file.path && active.context === context ? active.doc : parseDocument(editor.getValue(), context, file.path)
     }))
     plugin.addCommand({ id: 'go-to-label', name: label('跳转到 Quarto 标签', 'Go to Quarto label'), callback: () => this.pick(this.index.all(), false) })
     plugin.register(around(plugin.app.workspace, {

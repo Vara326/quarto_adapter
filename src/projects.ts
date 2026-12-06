@@ -1,7 +1,16 @@
 import { Plugin, TFile, type TAbstractFile } from 'obsidian'
-import { bibliographyPaths, mergeMetadata, readYaml, type Metadata, type ProjectContext } from './metadata'
+import { bibliographyPaths, htmlMetadata, mergeMetadata, readYaml, type Metadata, type ProjectContext } from './metadata'
 
 const config = /(?:^|\/)_(?:quarto|metadata|variables)\.ya?ml$/
+
+function resolvedBibliographies(metadata: Metadata, source: string, root: string) {
+  const resolve = (value: unknown) => {
+    const paths = bibliographyPaths(value, source, root)
+    return Array.isArray(value) ? paths : paths[0]
+  }
+  const bibliography = resolve(metadata.bibliography), html = resolve(htmlMetadata(metadata).bibliography)
+  return { ...(bibliography !== undefined && { bibliography }), ...(html !== undefined && { html }) }
+}
 
 export class ProjectFiles {
   private files = new Map<string, Metadata>()
@@ -59,6 +68,7 @@ export class ProjectFiles {
     const cached = this.contexts.get(directory)
     if (cached) return cached
     const context: ProjectContext = { metadata: {}, variables: {}, bibliographies: [] }
+    let directoryBibliographies: Metadata = {}
     let prefix = ''
     for (const name of ['', ...parts]) {
       if (name) prefix += name + '/'
@@ -68,15 +78,19 @@ export class ProjectFiles {
         context.root = prefix.slice(0, -1)
         context.metadata = this.files.get(project)!
         context.variables = this.files.get(find('_variables') ?? '') ?? {}
-        context.bibliographies = bibliographyPaths(context.metadata.bibliography, project, context.root)
+        const { bibliography, html } = resolvedBibliographies(context.metadata, project, context.root)
+        context.bibliographies = [bibliography ?? [], html ?? []].flat()
+        directoryBibliographies = {}
       }
       const local = find('_metadata')
       if (local && context.root !== undefined) {
         const metadata = this.files.get(local)!
         context.metadata = mergeMetadata(context.metadata, metadata)
-        context.bibliographies.push(...bibliographyPaths(metadata.bibliography, local, context.root))
+        directoryBibliographies = mergeMetadata(directoryBibliographies, resolvedBibliographies(metadata, local, context.root))
       }
     }
+    context.bibliographies.push(...[directoryBibliographies.bibliography, directoryBibliographies.html].flat()
+      .filter((path): path is string => typeof path === 'string'))
     this.contexts.set(directory, context)
     return context
   }

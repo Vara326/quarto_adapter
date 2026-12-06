@@ -74,7 +74,16 @@ export function resolvePath(sourcePath: string, relative: string, root?: string)
 }
 
 export function bibliographyPaths(value: unknown, source: string, root?: string): string[] {
-  return (Array.isArray(value) ? value : [value]).flatMap(path => typeof path === 'string' && path ? resolvePath(source, path, root) ?? path : [])
+  return (Array.isArray(value) ? value : [value]).flatMap(path => {
+    if (typeof path !== 'string' || !path) return []
+    if (path.startsWith('\\')) return path
+    const relative = path.replaceAll('\\', '/')
+    return resolvePath(source, relative, root) ?? path
+  })
+}
+
+export function htmlMetadata(metadata?: Metadata) {
+  return mapping(mapping(metadata?.format).html)
 }
 
 export function scalar(value: unknown): string | undefined {

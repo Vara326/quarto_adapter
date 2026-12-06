@@ -540,9 +540,11 @@ await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.createFolder(book + '/part')
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
   await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
-  await app.vault.create(book + '/part/_metadata.yml', 'department: 统计')
+  await app.vault.create(book + '/part/_metadata.yml', 'department: 统计\nformat:\n  html:\n    bibliography: extra.yaml')
   await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @article{sample:2026,\n' +
     'title={Measuring {Statistical} Dependence}, author={Gretton, Arthur and Olivier Bousquet and Alex Smola}, year=2005, doi={10.1000/sample}}')
+  await app.vault.create(book + '/part/extra.yaml', 'references:\n  - id: sample--chapter\n    title: A chapter\n' +
+    '    author: [{family: Doe}]\n    issued: [{year: 2021, month: 10}]')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
   await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
   await app.vault.create(book + '/part/diagram.svg', diagram)
@@ -704,13 +706,39 @@ assert.deepEqual(await until('选择补全项时菜单已关闭', async original
   }
 }, authoringSource), ['[-@sample:2026', [[], ['sample:2026']], true, true, []])
 assert.equal(await evaluate(original => app.vault.read(app.workspace.activeLeaf.view.file).then(text => text === original), authoringSource), true)
+await evaluate(() => {
+  const { editor } = app.workspace.activeLeaf.view
+  const line = editor.lastLine()
+  editor.replaceRange('“@samle:2026, p. 3”', { line, ch: 0 })
+  editor.setCursor({ line, ch: '“@sam'.length })
+  editor.focus()
+  return true
+})
+await editorFocused(authoring)
+await cdp('Input.insertText', { text: 'p' })
+assert.deepEqual(await until('引号内编辑既有引用时没有找到需要花括号的引用键', async original => {
+  const view = app.workspace.activeLeaf.view
+  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el =>
+    el.querySelector('.qmd-citation-key')?.textContent === '@sample--chapter')
+  if (!option) return false
+  option.click()
+  const inserted = view.editor.getLine(view.editor.lastLine())
+  app.workspace.editorSuggest.close()
+  view.editor.setValue(original)
+  await view.save()
+  return [inserted, await app.vault.read(view.file) === original]
+}, authoringSource), ['“@{sample--chapter}, p. 3”', true])
 const citationNote = book + '/part/Citations.qmd'
-const citationText = '# Citations\n\n@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].\n\n[@unknown] `@sample:2026`\n'
+const citationText = '# Citations\n\n@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].\n\n' +
+  '> [see @{sample--chapter},\n> p. 4; -@{sample--chapter}]\n\n[@unknown] `@sample:2026`\n'
 await evaluate(async (path, source) => { await app.vault.create(path, source); return true }, citationNote, citationText)
 await setMode(citationNote, 'preview')
 const citeSelector = '[data-qmd-cite="sample:2026"]'
 await until('阅读视图未显示作者、年份和页码', () => Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('p'))
   .some(p => p.textContent === 'Gretton et al. (2005) and (see Gretton et al. 2005, p. 3; 2005).'))
+await until('目录 HTML 书目中的 CSL YAML 日期和跨行引用未正确显示', () =>
+  Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('blockquote p')).some(p =>
+    p.textContent.replace(/\s+/g, ' ') === '(see Doe 2021, p. 4; 2021)'))
 await hoverElement(citeSelector, citationNote)
 await until('悬停文献未显示完整作者和 DOI', () => {
   const preview = document.querySelector('.qmd-citation-preview')
@@ -771,6 +799,14 @@ await until('书目移走后正文未恢复引用键', () => Array.from(app.work
   .some(p => p.textContent === '@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].'))
 await evaluate(async book => { await app.vault.rename(app.vault.getFileByPath(book + '/moved.bib'), book + '/refs.bib'); return true }, book)
 await until('书目恢复后仍未识别引用键', selector => app.workspace.activeLeaf.view.previewMode.containerEl.querySelector(selector)?.textContent === 'Gretton et al. (2008)', citeSelector)
+await evaluate(async path => {
+  await app.vault.modify(app.vault.getFileByPath(path), '---\nbibliography: extra.yaml\n---\n\n@sample:2026 and @{sample--chapter}.')
+  return true
+}, citationNote)
+await until('文档显式书目没有覆盖项目中的默认书目', selector => {
+  const root = app.workspace.activeLeaf.view.previewMode.containerEl
+  return !root.querySelector(selector) && root.querySelector('[data-qmd-cite="sample--chapter"]')?.textContent === 'Doe (2021)'
+}, citeSelector)
 const formatFile = scope + '/Format.qmd'
 const messyHeading = '## 方法    {#sec-a}', tidyHeading = '## 方法 {#sec-a}'
 const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join('\n')

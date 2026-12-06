@@ -1,5 +1,5 @@
 import { attributeList, conditionLabel, exampleIndent, exampleMarker, identifier, inlineMatches, inlineParts, parseAttributes, type Attributes } from './inline.ts'
-import { bibliographyPaths, emptyRecord, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
+import { bibliographyPaths, emptyRecord, htmlMetadata, mapping, mergeMetadata, readYaml, scalar, type Metadata, type ProjectContext } from './metadata.ts'
 import { multilineShortcode, shortcodeEnd, shortcodeView } from './shortcodes.ts'
 import { documentLanguage, label, type Language } from './language.ts'
 import { kindName, type ReadingNumbers } from './crossrefs.ts'
@@ -258,13 +258,18 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     sourceIssues.push({ kind: 'yaml', line: Math.min(line + 1, front), value })
   }, fields(nocite, line => line + 1)) : {}
   const metadata = project ? mergeMetadata(project.metadata, local) : local
-  const html = mergeMetadata(mapping(mapping(project?.metadata.format).html), mapping(mapping(local.format).html))
+  const localHtml = htmlMetadata(local)
+  const html = mergeMetadata(htmlMetadata(project?.metadata), localHtml)
   const defaults = { ...metadata, ...html }
   const language = documentLanguage(defaults.lang)
   const custom = mapping(metadata.crossref).custom
+  const bibliography = local.bibliography, formatBibliography = localHtml.bibliography
+  const inherited = bibliography === undefined || formatBibliography !== undefined ? project?.bibliographies ?? [] : []
+  const bibliographies = [...inherited, ...bibliographyPaths(bibliography, path, project?.root),
+    ...bibliographyPaths(formatBibliography, path, project?.root)]
   const doc: QuartoDocument = {
     unfinished: false, bodyStart: front + 1, sourceIssues, yamlReferences, lines, metadata, defaults, language, equations: new Map(), variables: project?.variables ?? {}, projectRoot: project?.root,
-    bibliographies: [...new Set([...(project?.bibliographies ?? []), ...bibliographyPaths(local.bibliography, path, project?.root)])],
+    bibliographies: [...new Set(bibliographies)],
     crossrefKinds: new Set(Array.isArray(custom) ? custom.map(type => mapping(type).key).filter((key): key is string => typeof key === 'string') : []),
     targets: new Map(), exampleLabels: new Set(), divs: new Map(), roots: [], fences: [], cells: new Map(), literals: new Set(),
     attributes: new Map(), headings: new Map(), images: new Map(), tableCaptions: new Map(), tableHeaders: new Map(),

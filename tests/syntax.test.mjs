@@ -323,9 +323,20 @@ test('独立文件嵌入、图形与书目路径使用当前文档和最近项�
     '```{dot}', '//| file: /diagrams/flow.dot', '```'].join('\n')
   const view = project(source, context, 'Book/part/note.qmd')
   assert.equal(view.doc.defaults['code-fold'], true)
-  assert.deepEqual(view.doc.bibliographies, ['Book/refs.bib', 'Book/part/local.yaml'])
+  assert.deepEqual(view.doc.bibliographies, ['Book/part/local.yaml'])
   assert.deepEqual([...view.diagramFiles], ['Book/diagrams/flow.dot'])
   assert.match(view.text, /!\[\[\/Book\/piece.qmd\]\]/)
   assert.match(view.text, /!\[\[\/Book\/clips\/demo.mp4\]\]/)
   assert.match(view.text, /data-qmd-resource="..\/notebook.ipynb#cell"/)
+})
+
+test('书目路径遵循文档声明及 HTML 格式选项，在需要时继承项目书目', () => {
+  const context = { metadata: {}, variables: {}, root: 'Book', bibliographies: ['Book/refs.bib', 'Book/part/shared.yaml'] }
+  const libraries = yaml => parseDocument('---\n' + yaml + '\n---', context, 'Book/part/note.qmd').bibliographies
+  assert.deepEqual(libraries('title: Example'), context.bibliographies)
+  assert.deepEqual(libraries('bibliography: [local.json, ../local.bib]'), ['Book/part/local.json', 'Book/local.bib'])
+  assert.deepEqual(libraries("bibliography: 'resources\\refs.bib'"), ['Book/part/resources/refs.bib'])
+  assert.deepEqual(libraries('bibliography: []'), [])
+  assert.deepEqual(libraries('bibliography: local.bib\nformat:\n  html:\n    bibliography: html.yaml'),
+    [...context.bibliographies, 'Book/part/local.bib', 'Book/part/html.yaml'])
 })

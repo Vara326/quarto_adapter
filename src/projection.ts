@@ -1,5 +1,5 @@
 import { conditionLabel, inlineParts, readingVisibility, type Attributes, type InlinePart } from './inline.ts'
-import { blockTitle, parseDocument, proseLine, type DivBlock, type QuartoDocument } from './syntax.ts'
+import { blockTitle, parseDocument, type DivBlock, type QuartoDocument } from './syntax.ts'
 import { mapping, resolvePath, scalar, type ProjectContext } from './metadata.ts'
 import { shortcodeEnd, shortcodeView } from './shortcodes.ts'
 import { readingNumbers } from './crossrefs.ts'
@@ -67,11 +67,10 @@ function renderCitation(text: string, part: InlinePart, entry: Citation) {
   const author = shortAuthors(entry) || title
   let display = part.text, to = part.to
   if (year && (author || part.suppressed)) {
-    if (part.suppressed) display = year
-    else if (part.parenthetical) display = author + ' ' + year
+    if (part.parenthetical) display = part.suppressed ? year : author + ' ' + year
     else {
-      const locator = /^[ \t]+\[((?:[\p{L}.]+\s+)?\d[\p{L}\d.,: –—-]*)\](?![([{])/u.exec(text.slice(to))
-      display = author + ' (' + year + (locator ? ', ' + locator[1] : '') + ')'
+      const locator = /^[ \t]+\[((?:[\p{L}.§¶]+[ \t]+)*(?:\d[\p{L}\d.,: –—-]*|[ivxlcdm]+(?:[, –—-]+[ivxlcdm]+)*))\](?![([{])/iu.exec(text.slice(to))
+      display = (part.suppressed ? '' : author + ' ') + '(' + year + (locator ? ', ' + locator[1] : '') + ')'
       if (locator) to += locator[0].length
     }
   }
@@ -168,18 +167,33 @@ function projectLine(text: string, doc: QuartoDocument, path?: string) {
 function citationParagraphs(doc: QuartoDocument) {
   const projected = new Map<number, string>()
   if (!doc.citation) return projected
-  const prose = (i: number) => proseLine(doc, i) && !doc.images.has(i) && !doc.tableHeaders.has(i) &&
-    !doc.lines[i].includes('{{<') && !/^ {0,3}\[[^\]]+\]:/.test(doc.lines[i])
-  for (let start = doc.bodyStart; start < doc.lines.length; start++) {
-    if (!prose(start) || !prose(start + 1)) continue
-    let end = start + 2
-    while (prose(end)) end++
-    const paragraph = doc.lines.slice(start, end).join('\n')
-    if (paragraph.includes('@')) {
-      const rendered = projectInline(paragraph, doc).split('\n')
-      if (rendered.length === end - start) rendered.forEach((line, i) => projected.set(start + i, line))
+  const line = (i: number) => {
+    const text = doc.lines[i]
+    if (!text || doc.literals.has(i) || doc.attributes.has(i) || doc.images.has(i) || doc.headings.has(i) ||
+      doc.tableCaptions.has(i) || doc.tableHeaders.has(i) || text.includes('{{<')) return
+    const quote = /^ {0,3}(?:>[ \t]*)+/.exec(text)?.[0] ?? ''
+    const body = text.slice(quote.length).trimStart()
+    if (!body || /^(?:[#|]|:{3,}|(?:[-=]){3,}\s*$|\[(?!\^)(?:\\.|[^\]\\])+\]:)/.test(body)) return
+    return { depth: quote.replace(/[^>]/g, '').length, startsItem: /^(?:(?:[-*+]|\d+[.)])\s|\[\^[^\]\s]+\]:)/.test(body) }
+  }
+  let start = doc.bodyStart
+  let first = line(start)
+  while (start < doc.lines.length) {
+    if (!first) {
+      first = line(++start)
+      continue
     }
-    start = end - 1
+    let end = start + 1, next = line(end)
+    while (next && !next.startsItem && next.depth === first.depth) next = line(++end)
+    if (end > start + 1) {
+      const paragraph = doc.lines.slice(start, end).join('\n')
+      if (paragraph.includes('@')) {
+        const rendered = projectInline(paragraph, doc).split('\n')
+        if (rendered.length === end - start) rendered.forEach((value, i) => projected.set(start + i, value))
+      }
+    }
+    start = end
+    first = next
   }
   return projected
 }
@@ -194,7 +208,7 @@ function signature(text: string) {
 export function project(source: string, context?: ProjectContext, path?: string, prefs?: Pick<Preferences, 'numberReferences' | 'foldCode' | 'zoomImages'>,
   citations?: (doc: QuartoDocument) => CitationLookup | undefined): Projection {
   const doc = parseDocument(source, context, path)
-  if (doc.defaults.citeproc !== false && source.includes('@') && (doc.bibliographies.length || doc.metadata.references)) doc.citation = citations?.(doc)
+  if (doc.defaults.citeproc !== false && source.includes('@') && (doc.bibliographies.length || doc.defaults.references)) doc.citation = citations?.(doc)
   if (prefs?.foldCode) doc.defaults['code-fold'] ??= true
   if (prefs?.zoomImages) doc.defaults.lightbox ??= true
   if (prefs?.numberReferences !== false && doc.defaults.crossref !== false) doc.numbering = readingNumbers(doc)
