@@ -115,16 +115,37 @@ function cslEntries(data: unknown): Library {
   return { entries, complete }
 }
 
-const bibFields = new Set(['title', 'author', 'year', 'date', 'doi', 'url'])
+const bibFields = new Set(['title', 'author', 'year', 'date', 'doi', 'url', 'crossref'])
 
 function bibEntries(text: string): Bibliography {
   const entries = new Map<string, Citation>()
+  const parents = new Map<string, string>()
   const complete = readBibTeX(text, bibFields, (id, fields) => {
     if (entries.has(id)) return
     const fieldDoi = (name: string) => doiUrl(fields.get(name)?.replace(/\\([_%&#])/g, '$1'))
     const doi = fieldDoi('doi') ?? fieldDoi('url')
-    entries.set(id, citation(id, bibText(fields.get('title')), bibAuthors(fields.get('author')), fields.get('year') || fields.get('date'), doi))
+    const entry = citation(id, bibText(fields.get('title')), bibAuthors(fields.get('author')), fields.get('year') || fields.get('date'), doi)
+    entries.set(id, entry)
+    const parent = fields.get('crossref')?.trim()
+    if (!entry.year && parent) parents.set(id, parent)
   })
+  for (const id of parents.keys()) {
+    const chain = new Set<string>()
+    let current = id, year = ''
+    while (!chain.has(current)) {
+      year = entries.get(current)?.year ?? ''
+      const next = parents.get(current)
+      if (year || !next) break
+      chain.add(current)
+      current = next
+    }
+    for (const child of chain) {
+      parents.delete(child)
+      if (!year) continue
+      const { title, authors, doi } = entries.get(child)!
+      entries.set(child, citation(child, title, authors, year, doi))
+    }
+  }
   return { entries, complete }
 }
 

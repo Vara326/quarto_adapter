@@ -69,7 +69,7 @@ function renderCitation(text: string, part: InlinePart, entry: Citation) {
   if (year && (author || part.suppressed)) {
     if (part.parenthetical) display = part.suppressed ? year : author + ' ' + year
     else {
-      const locator = /^[ \t]+\[((?:[\p{L}.§¶]+[ \t]+)*(?:\d[\p{L}\d.,: –—-]*|[ivxlcdm]+(?:[, –—-]+[ivxlcdm]+)*))\](?![([{])/iu.exec(text.slice(to))
+      const locator = /^[ \t]*\[((?:[\p{L}.§¶]+[ \t]+)*(?:\d[\p{L}\d.,: –—-]*|[ivxlcdm]+(?:[, –—-]+[ivxlcdm]+)*))\](?![([{])/iu.exec(text.slice(to))
       display = (part.suppressed ? '' : author + ' ') + '(' + year + (locator ? ', ' + locator[1] : '') + ')'
       if (locator) to += locator[0].length
     }

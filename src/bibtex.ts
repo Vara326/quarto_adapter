@@ -108,13 +108,12 @@ function readFields(body: string, strings: Map<string, string>, wanted?: Readonl
 }
 
 export function readBibTeX(text: string, wanted: ReadonlySet<string>, add: (id: string, fields: Map<string, string>) => void) {
-  const entry = /(?:^|[})])[ \t]*@([a-z]+)\s*([{(])/gim
+  const entry = /%[^\r\n]*|@([a-z]+)\s*([{(])/gi
   const key = /\s*([^\s,{}()]+)\s*,/y
   const strings = new Map<string, string>()
   let complete = true, match: RegExpExecArray | null
-  let previousEnd = -1
   while ((match = entry.exec(text))) {
-    if ((match[0][0] === '}' || match[0][0] === ')') && match.index !== previousEnd) continue
+    if (!match[1]) continue
     const start = entry.lastIndex
     const end = closingDelimiter(text, start, match[2] === '{' ? '}' : ')', true)
     const type = match[1].toLowerCase()
@@ -127,8 +126,7 @@ export function readBibTeX(text: string, wanted: ReadonlySet<string>, add: (id: 
       else complete = false
     }
     if (end === text.length) complete = false
-    previousEnd = end
-    entry.lastIndex = end
+    entry.lastIndex = end + 1
   }
   return complete
 }

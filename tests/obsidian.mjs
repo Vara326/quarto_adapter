@@ -541,8 +541,10 @@ await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
   await app.vault.create(book + '/_variables.yml', 'lab:\n  name: 实验室')
   await app.vault.create(book + '/part/_metadata.yml', 'department: 统计\nformat:\n  html:\n    bibliography: extra.yaml')
-  await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @article{sample:2026,\n' +
-    'title={Measuring {Statistical} Dependence}, author={Gretton, Arthur and Olivier Bousquet and Alex Smola}, year=2005, doi={10.1000/sample}}')
+  await app.vault.create(book + '/refs.bib', '@comment{ignored}@book(other, title={Other}) @inproceedings{sample:2026,\n' +
+    'title={Measuring {Statistical} Dependence}, author={Gretton, Arthur and Olivier Bousquet and Alex Smola},\n' +
+    'crossref={sample-proceedings}, doi={10.1000/sample}}\n' +
+    '@proceedings{sample-proceedings, title={Proceedings of the Conference}, year=2005}')
   await app.vault.create(book + '/part/extra.yaml', 'references:\n  - id: sample--chapter\n    title: A chapter\n' +
     '    author: [{family: Doe}]\n    issued: [{year: 2021, month: 10}]')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
@@ -730,12 +732,15 @@ assert.deepEqual(await until('引号内编辑既有引用时没有找到需要�
 }, authoringSource), ['“@{sample--chapter}, p. 3”', true])
 const citationNote = book + '/part/Citations.qmd'
 const citationText = '# Citations\n\n@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].\n\n' +
+  'Locators like @sample:2026[p. 23].\n\n' +
   '> [see @{sample--chapter},\n> p. 4; -@{sample--chapter}]\n\n[@unknown] `@sample:2026`\n'
 await evaluate(async (path, source) => { await app.vault.create(path, source); return true }, citationNote, citationText)
 await setMode(citationNote, 'preview')
 const citeSelector = '[data-qmd-cite="sample:2026"]'
 await until('阅读视图未显示作者、年份和页码', () => Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('p'))
   .some(p => p.textContent === 'Gretton et al. (2005) and (see Gretton et al. 2005, p. 3; 2005).'))
+await until('阅读视图未显示紧贴引用键的页码', () => Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('p'))
+  .some(p => p.textContent === 'Locators like Gretton et al. (2005, p. 23).'))
 await until('目录 HTML 书目中的 CSL YAML 日期和跨行引用未正确显示', () =>
   Array.from(app.workspace.activeLeaf.view.previewMode.containerEl.querySelectorAll('blockquote p')).some(p =>
     p.textContent.replace(/\s+/g, ' ') === '(see Doe 2021, p. 4; 2021)'))

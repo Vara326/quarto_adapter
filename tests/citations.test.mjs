@@ -47,6 +47,36 @@ test('按题名、全部作者、年份或键检索 BibTeX 和 BibLaTeX，保留
   assert.equal(reads(), 1)
 })
 
+test('会议论文可按继承的年份检索并显示，缺失或循环引用的父条目不影响其他文献', async () => {
+  const { bibliographies } = library({
+    'refs.bib': [
+      '% @article{ignored, title={Ignored}}',
+      'Generated bibliography @inproceedings{dependence, title={Measuring Statistical Dependence},',
+      '  author={Arthur Gretton and Olivier Bousquet and Alex Smola}, crossref={volume}}',
+      '@proceedings{volume, title={Proceedings}, crossref={series}}',
+      '@book{series, year=2005, doi={10.1000/series}}',
+      '@article{local, year=2008, crossref={series}}',
+      '@article{broken, title={Missing parent}, crossref={missing}}',
+      '@article{loop, crossref={loop}}'
+    ].join('\n')
+  })
+  const source = '---\nbibliography: refs.bib\n---\n\n@dependence[p. 23] and @dependence [12](guide.md).'
+  const doc = parseDocument(source)
+  const [item] = await bibliographies.suggestions(doc, note, 'bousquet dependence 2005', 40)
+  assert.equal(item.id, 'dependence')
+  assert.equal(item.citation.doi, undefined)
+  const [{ entries }] = await bibliographies.sources(doc, note)
+  assert.equal(entries.has('ignored'), false)
+  assert.equal(entries.get('volume').year, '2005')
+  assert.equal(entries.get('local').year, '2008')
+  assert.equal(entries.get('broken').year, '')
+  assert.equal(entries.get('loop').year, '')
+  const model = project(source, undefined, note.path, undefined, doc => bibliographies.forReading(doc, note.path, assert.fail))
+  assert.equal(model.text.split('\n').at(-1).replace(/<[^>]+>/g, ''),
+    'Gretton et al. (2005, p. 23) and Gretton et al. (2005) [12](guide.md).')
+  assert.equal(model.source, source)
+})
+
 test('CSL 的结构化日期及姓名可检索，内嵌条目优先，同一引用键只出现一次', async () => {
   const { bibliographies } = library({
     'refs.json': JSON.stringify([{ id: 'c', title: 'External', issued: { 'date-parts': [[1990]] } },
