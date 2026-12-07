@@ -38,8 +38,9 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
       /^[\s,.)，]/.test(tail.slice(selected.key.length))) return null
     if (selected && (selected.file !== file || tail !== selected.key)) this.inserted.delete(editor)
     const query = tail.replace(/^\{/, '')
-    if (!/^[\p{L}\p{M}\p{N}_:.#$%&+?<>~/’'(),， -]*$/u.test(query) || /^\s/.test(query) ||
-      !this.prefs.suggestCitations && query.includes(' ')) return null
+    const normalized = query.normalize('NFKC')
+    if (!/^[\p{L}\p{M}\p{N}\p{Pd}\p{Pi}\p{Pf}_:.#$%&+?<>~/−'"(),、· ]*$/u.test(normalized) || /^\s/.test(normalized) ||
+      !this.prefs.suggestCitations && normalized.includes(' ')) return null
     const doc = this.document(editor, file)
     if (doc.literals.has(cursor.line) || at >= (doc.attributes.get(cursor.line)?.from ?? line.length)) return null
     for (const { match, to } of inlineMatches(line, true)) {

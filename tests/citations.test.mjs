@@ -77,6 +77,15 @@ test('会议论文可按继承的年份检索并显示，缺失或循环引用�
   assert.equal(model.source, source)
 })
 
+test('使用全角文字、直引号或短横线也能搜到带排版标点的标题和作者', async () => {
+  const { bibliographies } = library({
+    'refs.bib': '@article{paper, title={Statistical Methods – “Forecast”}, author={García, Juan}, year=2024}'
+  })
+  const doc = parseDocument('---\nbibliography: refs.bib\n---')
+  const items = await bibliographies.suggestions(doc, note, 'ＧＡＲＣＩＡ Methods - "Forecast" ２０２４', 1)
+  assert.deepEqual(items.map(item => item.title), ['Statistical Methods – “Forecast”'])
+})
+
 test('CSL 的结构化日期及姓名可检索，内嵌条目优先，同一引用键只出现一次', async () => {
   const { bibliographies } = library({
     'refs.json': JSON.stringify([{ id: 'c', title: 'External', issued: { 'date-parts': [[1990]] } },

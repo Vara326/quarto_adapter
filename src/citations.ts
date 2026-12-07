@@ -19,15 +19,15 @@ export type CitationLookup = (id: string) => Citation | undefined
 
 export const isBibliographyPath = (path: string) => /\.(?:bib(?:tex|latex)?|json|ya?ml)$/i.test(path)
 
-const transliterations: Record<string, string> = { æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', ß: 'ss' }
+const searchVariants: Record<string, string> = { æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', ß: 'ss', '‘': "'", '’': "'", '“': '"', '”': '"' }
 
 function searchable(value: string) {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[’‘]/g, "'").replace(/[æœøłß]/g, letter => transliterations[letter])
+  return value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[‘’“”æœøłß\u2010-\u2015\u2212]/g, char => searchVariants[char] ?? '-')
 }
 
 function searchWords(query: string) {
-  return searchable(query).replace(/，|,(?=\s)/g, ' ').trim().split(/\s+/)
+  return searchable(query.replaceAll('，', ' ')).replace(/,(?=\s)/g, ' ').trim().split(/\s+/)
 }
 
 function matchesWords(search: string, words: string[]) {

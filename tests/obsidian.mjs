@@ -545,7 +545,7 @@ await evaluate(async (book, authoring, source, diagram) => {
     'title={Measuring {Statistical} Dependence}, author={Gretton, Arthur and Olivier Bousquet and Alex Smola},\n' +
     'crossref={sample-proceedings}, doi={10.1000/sample}}\n' +
     '@proceedings{sample-proceedings, title={Proceedings of the Conference}, year=2005}')
-  await app.vault.create(book + '/part/extra.yaml', 'references:\n  - id: sample--chapter\n    title: A chapter\n' +
+  await app.vault.create(book + '/part/extra.yaml', 'references:\n  - id: sample--chapter\n    title: "A chapter – an overview：第２版"\n' +
     '    author: [{family: Doe}]\n    issued: [{year: 2021, month: 10}]')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
   await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
@@ -730,6 +730,26 @@ assert.deepEqual(await until('引号内编辑既有引用时没有找到需要�
   await view.save()
   return [inserted, await app.vault.read(view.file) === original]
 }, authoringSource), ['“@{sample--chapter}, p. 3”', true])
+await evaluate(() => {
+  const { editor } = app.workspace.activeLeaf.view
+  editor.setCursor({ line: editor.lastLine(), ch: 0 })
+  editor.focus()
+  return true
+})
+await editorFocused(authoring)
+await cdp('Input.insertText', { text: '@A chapter - an overview：第２版' })
+assert.deepEqual(await until('输入带全角标点的题名片段后未找到文献', async original => {
+  const view = app.workspace.activeLeaf.view
+  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el =>
+    el.querySelector('.qmd-citation-title')?.textContent === 'A chapter – an overview：第２版')
+  if (!option) return false
+  option.click()
+  const inserted = view.editor.getLine(view.editor.lastLine())
+  app.workspace.editorSuggest.close()
+  view.editor.setValue(original)
+  await view.save()
+  return [inserted, await app.vault.read(view.file) === original]
+}, authoringSource), ['@{sample--chapter}', true])
 const citationNote = book + '/part/Citations.qmd'
 const citationText = '# Citations\n\n@sample:2026 and [see @sample:2026, p. 3; -@sample:2026].\n\n' +
   'Locators like @sample:2026[p. 23].\n\n' +

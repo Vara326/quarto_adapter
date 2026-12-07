@@ -39,7 +39,7 @@ You can read these elements directly in Obsidian without rendering the document 
 - Cross-reference sections, figures, tables, equations, and more, with numbering and previews in Reading view.
 - Type `@` while editing to find and complete cross-reference labels.
 - Search for Quarto labels and jump to them from the command palette.
-- Type `@` to search document and project references by title, author, year, or citation key. Select a result to insert its key. Sources can be BibTeX, BibLaTeX, CSL JSON, or CSL YAML files in the vault, or inline `references` entries.
+- Type `@` to search document and project references by title, author, year, or citation key. Results show the title, authors, year, and key. Select a result to insert its key. Sources can be BibTeX, BibLaTeX, CSL JSON, or CSL YAML files in the vault, or inline `references` entries.
 - Reading view shows author–year citations. Hover over a citation or focus it with the keyboard to see the title and full author list. If the entry has a DOI, follow the link to open the original work. Quarto applies the document’s CSL style when you render it.
 
 In the plugin settings, you can adjust reference and citation suggestions, numbering and previews, code folding, and image previews.
