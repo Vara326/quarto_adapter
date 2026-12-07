@@ -1,7 +1,7 @@
 {
   "id": "quarto-adapter",
   "name": "Quarto Adapter",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "minAppVersion": "1.15.1",
   "description": "Edit and read Quarto notes in the Markdown editor, with callouts, figures and cross-references.",
   "author": "Quarto Adapter contributors",
