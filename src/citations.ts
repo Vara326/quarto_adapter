@@ -177,8 +177,8 @@ export class Bibliographies {
       cached.data = parsed
       return parsed
     }, () => {
-      if (this.cache.get(file) === cached) this.cache.delete(file)
-      return undefined
+      if (this.cache.get(file) !== cached) return this.cache.get(file)?.data
+      this.cache.delete(file)
     })
     this.cache.set(file, cached)
     return cached.data
