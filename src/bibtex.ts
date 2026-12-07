@@ -8,6 +8,7 @@ const letters: Record<string, string> = {
 }
 
 export function bibText(value = '') {
+  if (!/[\\{}~]/.test(value)) return value.replace(/\s+/g, ' ').trim()
   return value
     .replace(/\\(?:textit|textbf|textsc|texttt|emph|mbox|mathrm|textrm|url)\s*(?=\{)/g, '')
     .replace(/\\(?:([`'"^~=.])\s*\{?|([uvHckr])(?:\s*\{|\s+))([a-zA-Z])\}?/g,

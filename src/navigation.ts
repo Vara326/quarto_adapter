@@ -51,7 +51,8 @@ class ReferenceSuggest extends EditorSuggest<ReferenceItem> {
   }
   async getSuggestions(context: EditorSuggestContext) {
     const { file, editor, query } = context
-    const labels = this.prefs.suggestLabels ? this.index.suggestions(query, file, 40).map(({ id, title, file }) => ({ id, title, path: file.path })) : []
+    const labels = this.prefs.suggestLabels && !/\s/u.test(query)
+      ? this.index.suggestions(query, file, 40).map(({ id, title, file }) => ({ id, title, path: file.path })) : []
     if (!this.prefs.suggestCitations) return labels
     const doc = this.document(editor, file)
     const citations = await this.bibliography.suggestions(doc, file, query, 40)

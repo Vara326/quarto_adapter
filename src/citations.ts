@@ -224,6 +224,7 @@ export class Bibliographies {
   async suggestions(doc: QuartoDocument, file: TFile, query: string, limit: number) {
     if (limit <= 0) return []
     const words = searchWords(query), term = words[0]
+    const ranksByKey = words.length === 1
     const matches: { id: string, title: string, path: string, citation: Citation }[][] = [[], [], []]
     const previous: ReadonlyMap<string, Citation>[] = []
     for (const { path, entries } of await this.sources(doc, file, true)) {
@@ -231,12 +232,13 @@ export class Bibliographies {
       for (const [id, entry] of entries) {
         const search = entry.search
         if (!matchesWords(search, words)) continue
-        const prefix = words.length === 1 && search.startsWith(term)
+        const prefix = ranksByKey && search.startsWith(term)
         const rank = prefix ? (search[term.length] === '\n' ? 0 : 1) : 2
         if (matches[rank].length >= limit || previous.length && previous.some(library => library.has(id)) || /[{}\s]/u.test(id)) continue
         if (doc.exampleLabels.has(id) || doc.defaults.crossref !== false && crossrefId(id, doc.crossrefKinds)) continue
         matches[rank].push({ id, title: entry.title, path, citation: entry })
         if (!term && matches[1].length === limit) return matches[1]
+        if (!ranksByKey && matches[2].length === limit) return matches[2]
       }
       previous.push(entries)
     }
