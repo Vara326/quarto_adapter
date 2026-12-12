@@ -89,7 +89,8 @@ export const bareCitationKey = new RegExp('^' + bareKey.source + '$', 'u')
 export const citationAfterWord = (text: string, at: number) =>
   /[\p{L}\p{M}\p{N}_.@]$/u.test(text.slice(Math.max(0, at - 2), at))
 const inlinePattern = [
-  /\\.|<!--.*?(?:-->|$)|(?<wiki>!?\[\[[^\]]*\]\])|(?<htmlImage><[iI][mM][gG](?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
+  /<(?<verbatim>a|code|kbd|pre|samp|script|style|textarea)\b(?:[^<>"']|"[^"]*"|'[^']*')*>.*?<\/\k<verbatim>\s*>/,
+  /\\.|<!--.*?(?:-->|$)|(?<wiki>!?\[\[[^\]]*\]\])|(?<htmlImage><img(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)|<[^>\n]+>|\b(?:https?:\/\/|mailto:)[^\s<>[\]{}]+/,
   /(?<code>(?<ticks>`+)(?!`).*?[^`]\k<ticks>(?!`))/.source + captureAttributes('codeAttrs') + '?',
   /(?<math>\${1,2})(?![\s$])(?:\\.|[^$\\])*?(?:\\\S|[^\s$\\])\k<math>(?!\d)/,
   /(?<ojs>\$\{(?:[^{}$`"'\n]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\{[^{}\n]*\})+\})(?=$|[\s.,;:!?，。；：！？、)\]])/u,
@@ -102,11 +103,10 @@ const inlinePattern = [
   /(?<script>[~^])(?<value>(?:\\ |[^\s~^])+?)\k<script>(?![~^])/
 ].map(pattern => typeof pattern === 'string' ? pattern : pattern.source).join('|')
 
-const citationPattern = /<(?<verbatim>a|code|kbd|pre|samp|script|style|textarea)\b(?:[^<>"']|"[^"]*"|'[^']*')*>.*?<\/\k<verbatim>\s*>/.source +
-  '|' + inlinePattern + '|(?<bracket>\\[|\\])'
+const citationPattern = inlinePattern + '|(?<bracket>\\[|\\])'
 
 export function* inlineMatches(text: string, brackets = false) {
-  const tokens = brackets ? new RegExp(citationPattern, 'gisu') : new RegExp(inlinePattern, 'gsu')
+  const tokens = new RegExp(brackets ? citationPattern : inlinePattern, 'gisu')
   let match: RegExpExecArray | null
   while ((match = tokens.exec(text))) {
     const groups = match.groups!
@@ -158,13 +158,13 @@ export function inlineParts(text: string, targets: ReadonlyMap<string, unknown>,
       const id = g.id ?? g.bracedId
       const target = referenceId(id, targets, custom)
       const citation = lookup?.(id)
+      const suppressed = text[from - 1] === '-' && escapedDash !== from - 1 && !citationAfterWord(text, from - 1)
       if (citation && !doc?.exampleLabels.has(id) && (doc?.defaults.crossref === false || !crossrefId(id, custom))) {
-        const suppressed = text[from - 1] === '-' && escapedDash !== from - 1 && !citationAfterWord(text, from - 1)
         const start = suppressed ? from - 1 : from
         const part: InlinePart = { from: start, to, kind: 'citation', text: text.slice(start, to), citation, suppressed }
         if (citation.year && (suppressed || citation.authors.length || citation.title)) brackets.at(-1)?.citations.push(part)
         parts.push(part)
-      } else if (target) parts.push({ from, to, kind: 'reference', text: id, target })
+      } else if (target) parts.push({ from, to, kind: 'reference', text: id, target, suppressed })
     } else if (g.script) parts.push({ from, to, kind: g.script === '^' ? 'sup' : 'sub', text: g.value })
   }
   return parts

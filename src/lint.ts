@@ -1,9 +1,9 @@
 import type { SyntaxNode } from '@lezer/common'
 import { documentTree } from './format-markdown.ts'
 import { crossrefId, inlineMatches } from './inline.ts'
-import { resolvePath } from './metadata.ts'
+import { resourcePath } from './metadata.ts'
 import { shortcodeView } from './shortcodes.ts'
-import { endAttributes, hasSourceTarget, type QuartoDocument, type SourceIssue } from './syntax.ts'
+import { endAttributes, sourceTargets, type QuartoDocument, type SourceIssue } from './syntax.ts'
 
 type IssueKind = SourceIssue['kind'] | 'duplicate' | 'reference' | 'citation' | 'image' | 'image-label' | 'resource' | 'bibliography'
 export interface LintIssue { kind: IssueKind, value?: string, lines: number[] }
@@ -16,15 +16,6 @@ function record(locations: Locations, value: string, line: number) {
 }
 
 const referenceLabel = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase()
-
-export function resourcePath(url: string, path: string, root?: string) {
-  const raw = url.replace(/^<([\s\S]*)>$/, '$1').split(/[?#]/, 1)[0]
-  if (!raw || /[{}`\n]|^(?:[\w+.-]+:|[/\\]{2})/.test(raw)) return
-  const unescaped = raw.replace(/\\([!-/:-@[-`{-~])/g, '$1')
-  try {
-    return resolvePath(path, decodeURIComponent(unescaped), root)
-  } catch { return resolvePath(path, unescaped, root) }
-}
 
 function htmlImageSource(tag: string) {
   const attributes = /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
@@ -46,7 +37,7 @@ export function lintInputs(doc: QuartoDocument, path: string) {
   const addReference = (id: string, line: number, nocite = false) => {
     const ref = !nocite && doc.defaults.crossref !== false && crossrefId(id, doc.crossrefKinds)
     if (ref) {
-      if (!hasSourceTarget(doc.targets, ref)) record(references, ref, line)
+      if (!sourceTargets(doc.targets, ref).length) record(references, ref, line)
     } else record(citations, id, line)
   }
   for (const ref of doc.yamlReferences) addReference(ref.id, ref.line, ref.nocite)
@@ -92,9 +83,17 @@ export function lintInputs(doc: QuartoDocument, path: string) {
     const url = htmlImageSource(tag)
     if (url) addImage(url, line)
   }
+  const scanHtmlImages = (html: string, start: number) => {
+    if (!/<img\b/i.test(html)) return
+    const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|pre|textarea|code|kbd|samp)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-z][\w:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
+    for (const tag of html.matchAll(tags)) {
+      const line = lineAt(base + start + tag.index)
+      if (tag[2]?.toLowerCase() === 'img' && !doc.literals.has(line)) addHtmlImage(tag[0], line)
+    }
+  }
   const addShortcode = (source: string, line: number) => {
     const view = shortcodeView(source, doc)
-    if (!view.path || view.resource !== 'embed' && view.resource !== 'video') return
+    if (!view.path) return
     const target = resourcePath(view.path, path, doc.projectRoot)
     if (target) record(resources, target, line)
   }
@@ -137,6 +136,7 @@ export function lintInputs(doc: QuartoDocument, path: string) {
         if (/\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(name)) record(wikiImages, name, line)
       } else if (g.imageOpen || g.link?.startsWith('!')) imageAt(pos, line, g.link, g.linkText)
       else if (g.htmlImage) addHtmlImage(g.htmlImage, line)
+      else if (g.verbatim?.toLowerCase() === 'a') scanHtmlImages(match[0], pos)
       else if (g.shortcode) addShortcode(text.slice(match.index, to), line)
       if (g.link || g.span !== undefined) scanInline(g.linkText ?? g.span, pos + (g.link?.startsWith('!') ? 2 : 1))
     }
@@ -144,14 +144,7 @@ export function lintInputs(doc: QuartoDocument, path: string) {
   tree.iterate({ enter(node) {
     if (node.name === 'FencedCode' || node.name === 'CodeBlock') return false
     if (node.name === 'HTMLBlock') {
-      const html = body.slice(node.from, node.to)
-      if (/<img\b/i.test(html)) {
-        const tags = /<!--[\s\S]*?(?:-->|$)|<(script|style|pre|textarea)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-z][\w:-]*)\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi
-        for (const tag of html.matchAll(tags)) {
-          const line = lineAt(base + node.from + tag.index)
-          if (tag[2]?.toLowerCase() === 'img' && !doc.literals.has(line)) addHtmlImage(tag[0], line)
-        }
-      }
+      scanHtmlImages(body.slice(node.from, node.to), node.from)
       return false
     }
     if (node.name === 'LinkReference') {

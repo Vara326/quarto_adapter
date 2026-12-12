@@ -93,8 +93,7 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
         window.clearTimeout(this.timer)
         this.signal()
       }
-      const local = this.doc?.targets.get(id)
-      navigation.follow(id, this.path, event.metaKey || event.ctrlKey, local?.length === 1 ? local[0].line : undefined)
+      navigation.follow(id, this.path, event.metaKey || event.ctrlKey, this.doc)
     }
     private openResource = (path: string, event: MouseEvent) => navigation.openResource(path, this.path, event.metaKey || event.ctrlKey)
 
@@ -111,6 +110,8 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
       if (update.docChanged) {
         if (update.state.doc.length < 48000) this.rebuild()
         else {
+          const editor = update.state.field(editorInfoField, false)?.editor
+          if (editor) navigation.invalidateEditor(editor)
           this.decorations = this.decorations.map(update.changes)
           this.waiting = true
           window.clearTimeout(this.timer)
@@ -130,15 +131,14 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
       this.waiting = false
       this.colors.clear()
       if (!isQmd(this.path)) {
-        if (editor) navigation.editorDocuments.delete(editor)
+        if (editor) navigation.invalidateEditor(editor)
         this.doc = undefined
         this.source = undefined
         this.decorations = Decoration.none
         return
       }
-      const source = state.doc.toString(), context = projects.forFile(this.path)
-      this.doc = parseDocument(source, context, this.path)
-      if (editor) navigation.editorDocuments.set(editor, { path: this.path, source, context, doc: this.doc })
+      const source = state.doc.toString()
+      this.doc = editor ? navigation.documentFor(editor, this.path, source) : parseDocument(source, projects.forFile(this.path), this.path)
       this.source = new SourceHighlights(this.doc)
       this.decorate()
     }

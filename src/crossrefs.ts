@@ -1,10 +1,10 @@
 import { readingVisibility } from './inline.ts'
 import { label, type Language } from './language.ts'
 import { mapping, scalar } from './metadata.ts'
-import type { DivBlock, QuartoDocument } from './syntax.ts'
+import type { CodeCell, DivBlock, QuartoDocument } from './syntax.ts'
 
 const names: Record<string, [string, string]> = {
-  fig: ['图', 'Figure'], tbl: ['表', 'Table'], lst: ['列表', 'Listing'], eq: ['式', 'Equation'],
+  fig: ['图', 'Figure'], tbl: ['表', 'Table'], lst: ['代码清单', 'Listing'], eq: ['式', 'Equation'],
   sec: ['小节', 'Section'], ch: ['章节', 'Chapter'], thm: ['定理', 'Theorem'], lem: ['引理', 'Lemma'],
   cor: ['推论', 'Corollary'], prp: ['命题', 'Proposition'], cnj: ['猜想', 'Conjecture'],
   def: ['定义', 'Definition'], exm: ['例', 'Example'], exr: ['习题', 'Exercise'],
@@ -14,6 +14,20 @@ const names: Record<string, [string, string]> = {
 
 export function kindName(kind: string, language?: Language) {
   if (Object.hasOwn(names, kind)) return label(...names[kind], language)
+}
+
+export function cellPresentation(cell: CodeCell, doc: QuartoDocument) {
+  const { options } = cell
+  const defaults = mapping(doc.defaults.execute)
+  const execute = (key: string) => options[key] ?? scalar(defaults[key])
+  const echo = execute('echo')
+  const diagram = cell.diagram && !['eval', 'output', 'include'].some(key => execute(key) === 'false')
+  const hideCode = cell.executable && (echo === 'false' || !!cell.diagram && echo !== 'true' && echo !== 'fenced')
+  const kind = options['fig-cap'] || cell.diagram ? 'fig' : 'tbl'
+  const result = options[kind + '-cap'] || diagram ? { kind, id: options.label, text: options[kind + '-cap'] } : undefined
+  const listingId = (cell.executable && options['lst-label']) || (!result ? options.label : undefined)
+  const listing = !hideCode && options['lst-cap'] ? { kind: 'lst', id: listingId, text: options['lst-cap'] } : undefined
+  return { echo, diagram, hideCode, listing, result }
 }
 
 export interface NumberedReference {
@@ -60,6 +74,36 @@ function ordinal(index: number, style: unknown) {
   return String(index)
 }
 
+function sectionDepths(doc: QuartoDocument) {
+  const depths = new Map<number, number>()
+  if (!doc.headings.size) return { depths, hasLevelOne: false }
+  const blocks: DivBlock[] = []
+  const tabHeadingLevels = new Map<DivBlock, number>()
+  let hasLevelOne = false
+  for (let line = 0; line < doc.lines.length; line++) {
+    const block = doc.divs.get(line)
+    const heading = doc.headings.get(line)
+    if (!block && !heading) continue
+    while (blocks.length && blocks.at(-1)!.end <= line) blocks.pop()
+    if (block) {
+      if (readingVisibility(block.attributes, doc.defaults) === false) line = block.end
+      else blocks.push(block)
+      continue
+    }
+    const container = blocks.at(-1)
+    if (!heading || container?.titleLine === line) continue
+    const attrs = doc.attributes.get(line)?.data
+    if (attrs && readingVisibility(attrs, doc.defaults) === false) continue
+    if (container?.kind === 'panel-tabset') {
+      if (!tabHeadingLevels.has(container)) tabHeadingLevels.set(container, heading.level)
+      if (tabHeadingLevels.get(container) === heading.level) continue
+    }
+    if (heading.level === 1) hasLevelOne = true
+    if (!attrs?.classes.includes('unnumbered')) depths.set(line, heading.level)
+  }
+  return { depths, hasLevelOne }
+}
+
 export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
   const references = new Map<string, NumberedReference>(), headings = new Map<number, string>()
   const equationTags = new Map<number, string>()
@@ -76,11 +120,10 @@ export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
     return typeof offset === 'number' && Number.isSafeInteger(offset) ? offset : 0
   })
   const sections = [...offsets]
-  const hasLevelOne = Array.from(doc.headings.values()).some(heading => heading.level === 1)
+  const { depths, hasLevelOne } = sectionDepths(doc)
   const chapterNumber = () => options.chapters === true && options['chapters-alpha'] === true && sections[0] > 0 ?
     ordinal(sections[0], 'alpha A') : String(sections[0])
   const blocks: DivBlock[] = []
-  const tabHeadingLevels = new Map<DivBlock, number>()
   const add = (id: string | undefined, kind: string, section?: string) => {
     if (!id?.startsWith(kind + '-') || doc.targets.get(id)?.length !== 1) return
     const parentId = blocks.at(-1)?.attributes.id
@@ -123,12 +166,8 @@ export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
     }
     const attrs = doc.attributes.get(line)?.data
     if (attrs && readingVisibility(attrs, doc.defaults) === false) continue
-    const heading = doc.headings.get(line)
-    const container = blocks.at(-1)
-    if (heading && container?.kind === 'panel-tabset' && !tabHeadingLevels.has(container)) tabHeadingLevels.set(container, heading.level)
-    const isBlockTitle = container && (container.titleLine === line || heading && tabHeadingLevels.get(container) === heading.level)
-    if (heading && !isBlockTitle && !attrs?.classes.includes('unnumbered')) {
-      const depth = heading.level
+    const depth = depths.get(line)
+    if (depth) {
       sections[depth - 1]++
       for (let i = depth; i < sections.length; i++) sections[i] = offsets[i]
       if (depth === 1 && options.chapters === true) counts.clear()
@@ -150,10 +189,10 @@ export function readingNumbers(doc: QuartoDocument): ReadingNumbers {
     if (doc.tableCaptions.has(line)) add(attrs?.id, 'tbl')
     const cell = doc.cells.get(line)
     if (cell) {
-      const kind = cell.options.label?.split('-')[0]
       if (cell.executable && (cell.options.include ?? scalar(mapping(doc.defaults.execute).include)) === 'false') continue
-      if (kind && ['fig', 'tbl', 'lst'].includes(kind) && (cell.options[kind + '-cap'] || cell.diagram && kind === 'fig'))
-        add(cell.options.label, kind)
+      const { listing, result } = cellPresentation(cell, doc)
+      if (listing) add(listing.id, listing.kind)
+      if (result) add(result.id, result.kind)
     }
   }
   return { references, headings, equationTags }

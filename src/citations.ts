@@ -17,7 +17,7 @@ interface Bibliography { entries: Map<string, Citation>, complete: boolean }
 type Library = Bibliography | undefined
 export type CitationLookup = (id: string) => Citation | undefined
 
-export const isBibliographyPath = (path: string) => /\.(?:bib(?:tex|latex)?|json|ya?ml)$/i.test(path)
+const isBibliographyPath = (path: string) => /\.(?:bib(?:tex|latex)?|json|ya?ml)$/i.test(path)
 
 const searchVariants: Record<string, string> = { æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', ß: 'ss', '‘': "'", '’': "'", '“': '"', '”': '"' }
 

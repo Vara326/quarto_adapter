@@ -41,7 +41,7 @@ await using cleanup = {
   }
 }
 await emulateFocus(true)
-initialOptions = await setOptions({ numberReferences: true, previewReferences: true, previewCitations: true, foldCode: false, zoomImages: false, suggestLabels: true, suggestCitations: true, autoDiagnostics: true })
+initialOptions = await setOptions({ numberReferences: true, previewReferences: true, previewCitations: true, foldCode: false, zoomImages: false, suggestLabels: true, crossProjectReferences: false, suggestCitations: true, autoDiagnostics: true })
 await cli('dev:errors', 'clear')
 const poll = async (label, check) => {
   for (let i = 0; i < 60; i++) {
@@ -519,6 +519,19 @@ assert.equal(await evaluate(selector => {
   return true
 }, editorLink), true, '移动光标或编辑其他行时替换了原有引用链接')
 await until('引用未跳到移位后的标题', () => app.workspace.activeLeaf.view.editor.getCursor().line === 5)
+await evaluate(() => {
+  const editor = app.workspace.activeLeaf.view.editor
+  editor.setValue('动态子图\n\n参见 @fig-group-2。\n\n~~~{r}\n#| label: fig-group\n#| fig-subcap: true\nplot(x)\n~~~')
+  editor.setCursor({ line: 0, ch: 0 })
+  return true
+})
+await until('动态子图引用未显示', () => {
+  const link = app.workspace.activeLeaf.view.contentEl.querySelector('.cm-content a.qmd-reference[href="#fig-group-2"]')
+  if (!link) return false
+  link.click()
+  return true
+})
+await until('动态子图引用未跳到生成它的代码单元', () => app.workspace.activeLeaf.view.editor.getCursor().line === 4)
 await setMode(study, 'source')
 await evaluate(async path => { await app.vault.trash(app.vault.getFileByPath(path), false); return true }, temporary)
 await until('文件移走后仍有索引', path => !app.metadataCache.getCache(path) && !app.metadataCache.resolvedLinks[path], temporary)
@@ -528,6 +541,42 @@ await evaluate(async (scope, target) => {
   return true
 }, scope, target)
 await until('重命名后原生链接没有同步', async study => /\[\[[^\]]*Renamed/.test(await app.vault.read(app.vault.getFileByPath(study))), study)
+const headingFile = scope + '/Heading.qmd', linkFiles = [scope + '/Links.md', scope + '/Links.qmd']
+const headingLinks = '[[./Heading.qmd#Old Title|Alias]] ![[./Heading#Old Title]] [link](Heading.qmd#Old%20Title) [[./Heading.qmd#sec-stable]]\n\n' +
+  '[[./Heading.qmd#Old Section]] [[./Heading.qmd#old-section]] [[./Heading.qmd#Old Title {#sec-stable .unnumbered}|Legacy]]\n\n~~~\n[[./Heading.qmd#Old Title]]\n~~~'
+await evaluate(async (file, notes, links) => {
+  await app.vault.create(file, '## Old Title {#sec-stable .unnumbered}\n\n[[#Old Title]]\n\n## Old Section\n')
+  for (const note of notes) await app.vault.create(note, links)
+  return true
+}, headingFile, linkFiles, headingLinks)
+await setMode(headingFile, 'source', true)
+await until('标题链接尚未完成索引', notes => notes.every(path => app.metadataCache.getCache(path)?.links?.length === 6), linkFiles)
+const renameHeading = (line, title) => evaluate((line, title) => {
+  const editor = app.workspace.activeLeaf.view.editor
+  editor.setCursor({ line, ch: 5 })
+  editor.focus()
+  app.commands.executeCommandById('editor:rename-heading')
+  const field = document.querySelector('.modal .rename-textarea')
+  const before = field.value
+  field.value = title
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  field.closest('.modal').querySelector('.mod-cta').click()
+  return before
+}, line, title)
+assert.equal(await renameHeading(0, 'New Name'), 'Old Title')
+await until('带属性的标题重命名未同步到笔记链接', async notes => {
+  const editor = app.workspace.activeLeaf.view.editor
+  if (editor.getLine(0) !== '## New Name {#sec-stable .unnumbered}' || editor.getLine(2) !== '[[#New Name]]') return false
+  return notes.every(path => app.metadataCache.getCache(path)?.links?.some(link => link.link.endsWith('#New Name')))
+}, linkFiles)
+assert.equal(await renameHeading(4, 'New Section'), 'Old Section')
+await until('标题或自动锚点重命名未同步到其他笔记', async (file, notes) => {
+  if (app.metadataCache.getCache(file)?.headings?.[1]?.heading !== 'New Section') return false
+  if (!(await app.vault.read(app.vault.getFileByPath(file))).includes('## New Section')) return false
+  const values = await Promise.all(notes.map(path => app.vault.read(app.vault.getFileByPath(path))))
+  return values.every(text => text.includes('#New Name|Alias]]') && text.includes('#New Name|Legacy]]') && text.includes('#New Name]]') && text.includes('#New%20Name)') &&
+    text.includes('#sec-stable]]') && text.includes('#New Section]]') && text.includes('#new-section]]') && text.endsWith('~~~\n[[./Heading.qmd#Old Title]]\n~~~'))
+}, headingFile, linkFiles)
 const book = scope + '/book', authoring = book + '/part/Authoring.qmd'
 const authoringSource = readFileSync(new URL('./fixtures/Authoring.qmd', import.meta.url), 'utf8').replace(/\r\n/g, '\n') +
   '\n{{< var lab.name >}} {{< meta department >}} {{< include "../../Other.qmd" >}}\n\n' +
@@ -535,7 +584,7 @@ const authoringSource = readFileSync(new URL('./fixtures/Authoring.qmd', import.
   '::: {.panel-tabset group="engine"}\n## Julia\nThree\n## R\nFour\n:::\n\n' +
   '```{dot}\n//| file: ../flow.dot\n//| fig-alt: 外部节点图\n```\n\n' +
   '```{#lst-script .python filename="fit.py" code-fold="true" code-summary="展开代码" code-line-numbers="true" lst-cap="拟合示例"}\nx = 1\n```\n\n' +
-  '{{< include ../piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n\n参见 @tbl-results。\n'
+  '{{< include ../my%20piece.qmd >}}\n\n| 组 | 频数 |\n|---|---|\n| A | 10 |\n\n: 样本 {#tbl-sizes tbl-colwidths="[35,65]"}\n\n参见 @tbl-results。\n'
 await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.createFolder(book + '/part')
   await app.vault.create(book + '/_quarto.yml', 'project:\n  type: default\nbibliography: refs.bib\ndepartment: Lab')
@@ -548,7 +597,7 @@ await evaluate(async (book, authoring, source, diagram) => {
   await app.vault.create(book + '/part/extra.yaml', 'references:\n  - id: sample--chapter\n    title: "A chapter – an overview：第２版"\n' +
     '    author: [{family: Doe}]\n    issued: [{year: 2021, month: 10}]')
   await app.vault.create(book + '/flow.dot', 'digraph { External -> Local }')
-  await app.vault.create(book + '/piece.qmd', '独立文件中的**方法说明**。')
+  await app.vault.create(book + '/my piece.qmd', '独立文件中的**方法说明**。')
   await app.vault.create(book + '/part/diagram.svg', diagram)
   await app.vault.create(authoring, source)
   return true
@@ -618,7 +667,7 @@ assert.deepEqual(await evaluate(() => {
     icon: all('.qmd-block-callout-tip')[0].classList.contains('qmd-no-icon')
   }
 }), {
-  ref: '图\u00a01', diagrams: [true, true], titles: ['图\u00a01: 数据处理流程', '图\u00a02: 节点关系', '列表\u00a01: 拟合示例'],
+  ref: '图\u00a01', diagrams: [true, true], titles: ['图\u00a01: 数据处理流程', '图\u00a02: 节点关系', '代码清单\u00a01: 拟合示例'],
   table: ['表\u00a01: 样本数量', '组别', 2, 'right', '60%'],
   rows: [[2, ['2fr', '1fr', '1fr'], '3'], [1, ['1fr'], '1']],
   caption: '图\u00a03: 分组对照。', localImage: true, linkedImage: 'diagram.svg', keyboard: 'Ctrl+S', condition: false, tabs: ['Julia', 'Julia'],
@@ -670,6 +719,30 @@ await evaluate(() => {
 await until('include 没有打开相对路径指向的文件', path => app.workspace.getActiveFile()?.path === path, other)
 await setMode(authoring, 'source')
 await evaluate(() => {
+  const { editor } = app.workspace.activeLeaf.view
+  editor.setValue('## 新标题 {#sec-new--label}\n\n')
+  editor.setCursor({ line: 2, ch: 0 })
+  editor.focus()
+  return true
+})
+await editorFocused(authoring)
+await cdp('Input.insertText', { text: '@sec-new' })
+assert.deepEqual(await until('未能补全当前编辑器里的新标签', async original => {
+  const suggest = app.workspace.editorSuggest.currentSuggest
+  const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sec-new--label'))
+  if (!option || !suggest?.context) return false
+  const context = suggest.context
+  const view = app.workspace.activeLeaf.view
+  option.click()
+  const inserted = view.editor.getLine(2)
+  app.workspace.editorSuggest.close()
+  view.editor.replaceRange('## 已修改 {#sec-other--label}', { line: 0, ch: 0 }, { line: 0, ch: view.editor.getLine(0).length })
+  const matches = await suggest.getSuggestions({ ...context, query: 'sec-other--label' })
+  view.editor.setValue(original)
+  await view.save()
+  return [inserted, matches.map(item => item.id)]
+}, authoringSource), ['@{sec-new--label}', ['sec-other--label']])
+await evaluate(() => {
   const view = app.workspace.activeLeaf.view
   const line = view.editor.lastLine()
   view.editor.setCursor({ line, ch: 0 })
@@ -683,30 +756,40 @@ await cdp('Input.insertText', { text: ' measuring 2005' })
 await until('未能按合著者、题名和年份查到项目文献', () =>
   Array.from(document.querySelectorAll('.suggestion-item')).some(el => el.querySelector('.qmd-citation-title')?.textContent === 'Measuring Statistical Dependence' &&
     el.querySelector('.qmd-citation-details')?.textContent === 'Gretton et al. · 2005' && el.querySelector('.qmd-citation-key')?.textContent === '@sample:2026'))
-assert.deepEqual(await until('选择补全项时菜单已关闭', async original => {
+assert.deepEqual(await until('选择补全项时菜单已关闭', async (original, otherId) => {
   const suggest = app.workspace.editorSuggest.currentSuggest, context = suggest?.context
   const option = Array.from(document.querySelectorAll('.suggestion-item')).find(el => el.textContent.includes('@sample:2026'))
   if (!option || !context) return false
   option.click()
+  app.workspace.editorSuggest.close()
   const view = app.workspace.activeLeaf.view
   const inserted = view.editor.getLine(view.editor.lastLine())
   const tab = app.setting.pluginTabs.find(tab => tab.id === 'quarto-adapter')
   const matches = async query => (await suggest.getSuggestions({ ...context, query })).map(item => item.id)
   try {
+    const local = await matches(otherId)
+    await tab.setControlValue('crossProjectReferences', true)
+    const global = await matches(otherId)
+    const end = view.editor.lastLine()
+    view.editor.replaceRange('\n\n{{< include ../../Other.qmd >}}', { line: end, ch: view.editor.getLine(end).length })
+    const includedGlobally = await matches(otherId)
+    await tab.setControlValue('crossProjectReferences', false)
+    const included = await matches(otherId)
     await tab.setControlValue('suggestLabels', false)
     const citations = [await matches('fig-flow'), await matches('sample:2026')]
     await tab.setControlValue('suggestCitations', false)
     const disabled = suggest.onTrigger(context.editor.getCursor(), context.editor, context.file) === null
     await tab.setControlValue('suggestLabels', true)
-    return [inserted, citations, disabled, (await matches('fig-flow')).includes('fig-flow'), await matches('sample:2026')]
+    return [inserted, citations, disabled, (await matches('fig-flow')).includes('fig-flow'), await matches('sample:2026'), local, included, includedGlobally, global]
   } finally {
+    await tab.setControlValue('crossProjectReferences', false)
     await tab.setControlValue('suggestLabels', true)
     await tab.setControlValue('suggestCitations', true)
     app.workspace.editorSuggest.close()
     view.editor.setValue(original)
     await view.save()
   }
-}, authoringSource), ['[-@sample:2026', [[], ['sample:2026']], true, true, []])
+}, authoringSource, otherId), ['[-@sample:2026', [[], ['sample:2026']], true, true, [], [], [otherId], [otherId], [otherId]])
 assert.equal(await evaluate(original => app.vault.read(app.workspace.activeLeaf.view.file).then(text => text === original), authoringSource), true)
 await evaluate(() => {
   const { editor } = app.workspace.activeLeaf.view
@@ -829,16 +912,27 @@ try {
   for (let i = 0; i < 7; i++) {
     const path = book + '/part/Reading-' + i + '.qmd'
     readingTabs.push(path)
-    await evaluate(async path => {
-      await app.vault.create(path, '# Another reading pane\n\nSome text.')
+    await evaluate(async (path, diagram) => {
+      await app.vault.create(path, '# Another reading pane\n\nSome text.' + diagram)
       const leaf = app.workspace.getLeaf('tab')
       await leaf.setViewState({ type: 'markdown', state: { file: path, mode: 'preview' }, active: true })
       await app.workspace.revealLeaf(leaf)
       return true
-    }, path)
+    }, path, i === 0 ? '\n\n~~~{dot}\n//| file: ../flow.dot\n~~~' : '')
     await until('阅读缓存测试的额外标签页未加载', path => app.workspace.activeLeaf.view.file?.path === path &&
       app.workspace.activeLeaf.view.previewMode.renderer.sections.some(s => s.el.textContent.includes('Some text.')), path)
+    if (i === 0) await until('外部图形未加载', () =>
+      !!app.workspace.activeLeaf.view.previewMode.containerEl.querySelector('.qmd-diagram img')?.src.includes('Modified'))
   }
+  await evaluate(async (book, path) => {
+    await app.vault.modify(app.vault.getFileByPath(book + '/flow.dot'), 'digraph { Updated -> Again }')
+    const leaf = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file?.path === path)
+    await app.workspace.revealLeaf(leaf)
+    app.workspace.setActiveLeaf(leaf, { focus: true })
+    return true
+  }, book, readingTabs[0])
+  await until('较早打开的阅读标签页未刷新外部图形', () =>
+    !!app.workspace.activeLeaf.view.previewMode.containerEl.querySelector('.qmd-diagram img')?.src.includes('Updated'))
   await evaluate(async book => {
     const file = app.vault.getFileByPath(book + '/refs.bib')
     await app.vault.process(file, text => text.replace('year=2008', 'year=2011'))
@@ -867,7 +961,7 @@ await until('文档显式书目没有覆盖项目中的默认书目', selector =
   return !root.querySelector(selector) && root.querySelector('[data-qmd-cite="sample--chapter"]')?.textContent === 'Doe (2021)'
 }, citeSelector)
 const formatFile = scope + '/Format.qmd'
-const messyHeading = '## 方法    {#sec-a}', tidyHeading = '## 方法 {#sec-a}'
+const messyHeading = '## 使用 C#    {#sec-a}', tidyHeading = '## 使用 C# {#sec-a}'
 const cell = ['```{python}', '#| echo: false', 'x   =  "a   b"', '', '```'].join('\n')
 const formatSource = [messyHeading, '', cell, '', '[[Target|别名]]', ''].join('\n')
 await evaluate(async (path, text) => { await app.vault.create(path, text); return true }, formatFile, formatSource)
@@ -881,7 +975,7 @@ assert.deepEqual(await evaluate(() => {
         group.results.some(result => result.entry.definition.control?.key === item.control.key))
     ).map(item => item.control.key).sort()
   } finally { app.setting.close() }
-}), ['autoDiagnostics', 'foldCode', 'numberReferences', 'onSave', 'onType', 'previewCitations', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
+}), ['autoDiagnostics', 'crossProjectReferences', 'foldCode', 'numberReferences', 'onSave', 'onType', 'previewCitations', 'previewReferences', 'suggestCitations', 'suggestLabels', 'zoomImages'])
 const toggles = (values = []) => evaluate(async values => {
   app.setting.open()
   app.setting.openTabById('quarto-adapter')
@@ -1096,6 +1190,37 @@ perf.diagnosticsAfterEditMs = await evaluate(async () => {
   }
   return Math.round(performance.now() - start)
 })
+const pairFile = book + '/Pair.qmd'
+const pairText = ['---', 'lang: zh-CN', '---', '![示例](part/diagram.svg){#fig-before}', '',
+  '见 @lst-pair 和 @fig-pair。', '', '~~~{dot}', '//| label: fig-pair', '//| fig-cap: 计算结果', '//| fig-cap-location: top',
+  '//| lst-label: lst-pair', '//| lst-cap: 绘图代码', '//| lst-cap-location: bottom', '//| echo: true', '//| code-fold: true',
+  'digraph { A -> B }', '~~~', '', '见 @' + otherId + '。'].join('\n')
+await evaluate(async (path, text) => { await app.vault.create(path, text); return true }, pairFile, pairText)
+await setMode(pairFile, 'preview')
+await readerReady(pairFile)
+await until('清单标题、图题或正文引用未独立编号', () => {
+  const root = app.workspace.activeLeaf.view.contentEl
+  const listing = root.querySelector('[data-qmd-id="lst-pair"]')
+  const result = root.querySelector('[data-qmd-id="fig-pair"]')
+  return listing?.querySelector('details:not([open]) + figcaption')?.textContent.trim() === '代码清单\u00a01: 绘图代码' &&
+    !!result?.querySelector('figcaption + .qmd-diagram img') && result.querySelector('figcaption')?.textContent.trim() === '图\u00a02: 计算结果' &&
+    root.querySelector('[data-qmd-ref="lst-pair"]')?.textContent === '代码清单\u00a01' && root.querySelector('[data-qmd-ref="fig-pair"]')?.textContent === '图\u00a02'
+})
+await until('关闭跨项目引用时应提示未解析标签', () => document.querySelector('.qmd-diagnostic-status')?.textContent === 'Quarto · 1')
+await evaluate(id => {
+  app.workspace.activeLeaf.view.contentEl.querySelector('[data-qmd-ref="' + id + '"]').click()
+  return true
+}, otherId)
+await until('关闭跨项目引用时仍能跳到项目外部', (file, id) => app.workspace.getActiveFile()?.path === file &&
+  Array.from(document.querySelectorAll('.notice')).some(el => el.textContent.includes('@' + id)), pairFile, otherId)
+await setOptions({ crossProjectReferences: true })
+await until('打开跨项目引用后未重新检查标签', () => document.querySelector('.qmd-diagnostic-status')?.textContent === 'Quarto · 0')
+await evaluate(id => {
+  app.workspace.activeLeaf.view.contentEl.querySelector('[data-qmd-ref="' + id + '"]').click()
+  return true
+}, otherId)
+await until('开启跨项目引用后未跳转到项目外部', path => app.workspace.getActiveFile()?.path === path, scope + '/Other.qmd')
+await setOptions({ crossProjectReferences: false })
 const lintFile = book + '/part/Diagnostics.qmd'
 const lintText = ['## A {#sec-repeat}', '## B {#sec-repeat}', '', '参见 @eq-fix 和 @sec-flow。', '',
   '[@sample:2026; @unknown]', '', '![本地图](fixed.svg)'].join('\n')

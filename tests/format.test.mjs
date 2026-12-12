@@ -33,6 +33,23 @@ test('整篇格式化保留标签、双链、公式和所有代码围栏，重�
   }
 })
 
+test('整篇、块和输入时格式化都保留标题末尾的井号与跨行属性', () => {
+  const heading = '## C#    {#sec-csharp}'
+  const wrapped = ['## F# {#sec-fsharp', '  .unnumbered}'].join('\n')
+  const source = [heading, '', wrapped, '', '> ### 示例##', '', '~~~{r}', '# C#', '~~~', ''].join('\n')
+  const tidy = '## C# {#sec-csharp}'
+  assert.equal(format(heading, 'line'), tidy)
+  assert.equal(format('## C\\#    {#sec-csharp}', 'line'), '## C\\# {#sec-csharp}')
+  assert.equal(format('## C#\r\n'), '## C#\n')
+  assert.ok(format('## C#\n\n- ## F#\n').includes('F#'))
+  for (const scope of ['block', 'document']) {
+    const result = format(source, scope)
+    assert.equal(result, source.replace(heading, tidy))
+    assert.equal(format(result, scope), result)
+    assert.deepEqual([...parseDocument(result).targets.keys()], ['sec-csharp', 'sec-fsharp'])
+  }
+})
+
 test('保留可执行单元、嵌套代码中的空白和行内计算', () => {
   const cases = [
     ['```{r, fig-one, echo=FALSE}', 'x   <-  "\t a "', '', '```'],

@@ -73,6 +73,15 @@ export function resolvePath(sourcePath: string, relative: string, root?: string)
   return pieces.join('/')
 }
 
+export function resourcePath(url: string, path: string, root?: string) {
+  const raw = url.replace(/^<([\s\S]*)>$/, '$1').split(/[?#]/, 1)[0]
+  if (!raw || /[{}`\n]|^(?:[\w+.-]+:|[/\\]{2})/.test(raw)) return
+  const unescaped = raw.replace(/\\([!-/:-@[-`{-~])/g, '$1')
+  let decoded = unescaped
+  try { decoded = decodeURIComponent(unescaped) } catch {}
+  if (!/[\r\n]/.test(decoded)) return resolvePath(path, decoded, root)
+}
+
 export function bibliographyPaths(value: unknown, source: string, root?: string): string[] {
   return (Array.isArray(value) ? value : [value]).flatMap(path => {
     if (typeof path !== 'string' || !path) return []

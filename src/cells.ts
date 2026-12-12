@@ -1,6 +1,7 @@
 import { MarkdownRenderChild, MarkdownRenderer, type App, type MarkdownPostProcessorContext } from 'obsidian'
 import type { Viz } from '@viz-js/viz'
-import { mapping, resolvePath, scalar } from './metadata'
+import { resolvePath, scalar } from './metadata'
+import { cellPresentation } from './crossrefs'
 import { dimension, escapeHtml, projectInline, type Projection } from './projection'
 import { grammarFor, loadPrism } from './prism'
 import type { CodeCell } from './syntax'
@@ -59,29 +60,26 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
   const options = cell.options
   const option = (key: string) => options[key] ?? scalar(doc.defaults[key])
   if (option('code-overflow') === 'wrap') pre.classList.add('qmd-code-wrap')
-  const caption = options['fig-cap'] || options['tbl-cap'] || options['lst-cap']
+  const { echo, diagram, hideCode, listing, result } = cellPresentation(cell, doc)
   const fold = option('code-fold')
-  const execute = (key: string) => options[key] ?? scalar(mapping(doc.defaults.execute)[key])
-  const echo = execute('echo')
-  const diagram = cell.diagram && !['eval', 'output', 'include'].some(key => execute(key) === 'false')
-  const hideCode = cell.executable && (echo === 'false' || cell.diagram && echo !== 'true' && echo !== 'fenced')
-  if (hideCode && !diagram && !caption) { pre.remove(); return }
+  if (hideCode && !result) { pre.remove(); return }
   const sourceLine = echo === 'fenced' ? cell.start + 1 : cell.bodyStart
   if (sourceLine > cell.start + 1) {
     code.textContent = model.lines.slice(sourceLine, cell.end).join('\n') + '\n'
   }
   const numbered = option('code-line-numbers') === 'true'
   const highlight = () => colorCode(code, cell, numbered, sourceLine)
-  const ref = doc.numbering?.references.get(options.label)
-  if (options.label) pre.dataset.qmdId = options.label
-  if (diagram || caption || options.filename || fold === 'true' || fold === 'show') {
-    const figure = (code.ownerDocument.defaultView ?? window).createEl('figure', { cls: 'qmd-cell' })
-    if (options.label) {
-      delete pre.dataset.qmdId
-      figure.dataset.qmdId = options.label
-    }
-    pre.replaceWith(figure)
-    const child = new MarkdownRenderChild(figure)
+  if (listing || result || options.filename || fold === 'true' || fold === 'show') {
+    const win = code.ownerDocument.defaultView ?? window
+    const figure = win.createEl('figure', { cls: 'qmd-cell' })
+    const container = listing && result ? win.createDiv({ cls: 'qmd-cell-pair' }) : figure
+    pre.replaceWith(container)
+    if (container !== figure) container.append(figure)
+    const output = listing && result ? container.createEl('figure', { cls: 'qmd-cell' }) : figure
+    const id = listing ? listing.id : options.label
+    if (id) figure.dataset.qmdId = id
+    if (result?.id) output.dataset.qmdId = result.id
+    const child = new MarkdownRenderChild(container)
     ctx.addChild(child)
     let details: HTMLDetailsElement | undefined
     if (options.filename && !hideCode) figure.createDiv({ cls: 'qmd-filename', text: options.filename })
@@ -93,7 +91,7 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
       details.append(pre)
     } else figure.append(pre)
     if (diagram) {
-      const graphic = figure.createDiv({ cls: 'qmd-diagram' })
+      const graphic = output.createDiv({ cls: 'qmd-diagram' })
       if (options['fig-alt']) graphic.setAttribute('aria-label', options['fig-alt'])
       for (const key of ['width', 'height'] as const) {
         const value = options['fig-' + key]
@@ -110,20 +108,23 @@ export async function renderCell(app: App, code: HTMLElement, cell: CodeCell, mo
         graphic.replaceChildren()
         graphic.createEl('small', { text: label('图形预览失败', 'Diagram preview failed') + ' · ' + (error instanceof Error ? error.message : String(error)) })
       }
-      figure.dataset.qmdAlign = option('fig-align') ?? 'center'
+      output.dataset.qmdAlign = option('fig-align') ?? 'center'
     }
-    if (caption || ref) {
-      const cap = figure.createEl('figcaption')
-      const type = options['tbl-cap'] ? 'tbl' : options['lst-cap'] ? 'lst' : 'fig'
-      if ((option(type + '-cap-location') ?? option('cap-location') ?? (type === 'fig' ? 'bottom' : 'top')) === 'top') figure.prepend(cap)
-      const prefix = caption ? ref?.caption : ref?.title
-      await MarkdownRenderer.render(app, escapeHtml(prefix ?? '') + projectInline(caption?.trim() ?? '', doc), cap, ctx.sourcePath, child)
+    for (const [target, caption] of [[figure, listing], [output, result]] as const) {
+      if (!caption) continue
+      const { kind, text, id } = caption
+      const ref = id ? doc.numbering?.references.get(id) : undefined
+      if (!text && !ref) continue
+      const cap = target.createEl('figcaption')
+      if ((option(kind + '-cap-location') ?? option('cap-location') ?? (kind === 'fig' ? 'bottom' : 'top')) === 'top') target.prepend(cap)
+      const prefix = text ? ref?.caption : ref?.title
+      await MarkdownRenderer.render(app, escapeHtml(prefix ?? '') + projectInline(text?.trim() ?? '', doc), cap, ctx.sourcePath, child)
     }
     if (!figure.contains(pre)) return
     if (details && !details.open) {
       child.registerDomEvent(details, 'toggle', highlight, { once: true })
       return
     }
-  }
+  } else if (options.label) pre.dataset.qmdId = options.label
   await highlight()
 }

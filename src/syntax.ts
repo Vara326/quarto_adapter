@@ -16,15 +16,11 @@ export interface Target {
 
 export const subfigureParent = (id: string) => /^(fig-.+)-[1-9]\d*$/.exec(id)?.[1]
 
-export function hasSourceTarget<T extends Target>(targets: ReadonlyMap<string, Iterable<T>>, id: string, accept?: (target: T) => boolean) {
+export function sourceTargets(targets: ReadonlyMap<string, Target[]>, id: string) {
   const exact = targets.get(id)
-  if (exact) {
-    if (!accept) return true
-    for (const target of exact) if (accept(target)) return true
-  }
+  if (exact) return exact
   const parent = subfigureParent(id)
-  if (parent) for (const target of targets.get(parent) ?? []) if (target.dynamicSubfigures && (!accept || accept(target))) return true
-  return false
+  return parent ? targets.get(parent)?.filter(target => target.dynamicSubfigures) ?? [] : []
 }
 
 export interface DivBlock {
@@ -98,7 +94,7 @@ export function proseLine(doc: QuartoDocument, i: number) {
     !doc.multilineShortcodes.has(i) && !/^\s*(?:$|[#>|]|:{3,}|(?:[-*+]|\d+[.)])\s)/.test(doc.lines[i])
 }
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/
-const trailing = new RegExp('\\s*(' + attributeList.source + ')\\s*#*\\s*$', 'u')
+const trailing = new RegExp('(' + attributeList.source + ')\\s*#*\\s*$', 'u')
 const tableRule = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
 const listMarker = /^( {0,3})(?:[-+*]|\d+[.)]|\((?:\d+|[a-z]|[ivxlcdm]+|#)\)|(?:[a-z]|[ivxlcdm]+|#)[.)])([ \t]+)/i
 const theoremKinds = new Set(['thm', 'lem', 'cor', 'prp', 'cnj', 'def', 'exm', 'exr', 'sol', 'rem'])
@@ -145,8 +141,12 @@ function listContent(lines: string[], start: number) {
 export function endAttributes(text: string) {
   if (!text.includes('{') || !text.includes('}')) return undefined
   const match = trailing.exec(text)
-  const data = match && parseAttributes(match[1])
-  return match && data ? { from: match.index, data } : undefined
+  if (!match) return
+  let start = match.index
+  while (start && text[start - 1] === '\\') start--
+  if ((match.index - start) % 2) return
+  const data = parseAttributes(match[1])
+  if (data) return { from: text.slice(0, match.index).trimEnd().length, data }
 }
 
 export function openBlockAttribute(text: string) {
@@ -155,7 +155,7 @@ export function openBlockAttribute(text: string) {
   return match ? match.index + match[1].length : -1
 }
 
-function wrappedBlockAttributes(lines: string[], start: number) {
+export function wrappedBlockAttributes(lines: string[], start: number) {
   const open = openBlockAttribute(lines[start])
   if (open < 0) return
   for (let end = start + 1; end < lines.length; end++) {
@@ -324,7 +324,6 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
     }
     if (code) {
       doc.literals.add(i)
-      if (text.includes('{{<')) recordInclude(text.trim(), i, true)
       const closing = text.trimEnd().replace(/^ {0,3}/, '')
       if (closing.startsWith(code.marker) && /^(?:`+|~+)$/.test(closing)) {
         finishOptions()
@@ -337,6 +336,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
           code.cell.bodyStart = i + 1
         } else if (text.trim()) finishOptions()
       }
+      if (code && code.cell.options.shortcodes !== 'false' && text.includes('{{<')) recordInclude(text.trim(), i, true)
       continue
     }
     if (math >= 0) {
@@ -475,7 +475,7 @@ function scanDocument(source: string, indexContent: boolean, project?: ProjectCo
       }
       continue
     }
-    const atx = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(body)
+    const atx = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(body)
     const underline = !atx && body.trim() && /^ {0,3}(=+|-+)[ \t]*$/.exec(lines[i + 1] ?? '')
     const heading = atx ? { text: atx[2], level: atx[1].length } :
       underline && !/^\s*(?:[<>|]|!\[|[:=-]{3})/.test(body) ? { text: body.trim(), level: underline[1][0] === '=' ? 1 : 2 } : undefined

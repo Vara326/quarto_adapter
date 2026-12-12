@@ -4,14 +4,14 @@ import { mapping, type Metadata } from './metadata'
 
 const defaults = {
   onSave: false, onType: false,
-  suggestLabels: true, suggestCitations: true, autoDiagnostics: true,
+  suggestLabels: true, crossProjectReferences: false, suggestCitations: true, autoDiagnostics: true,
   numberReferences: true, previewReferences: true, previewCitations: true, foldCode: false, zoomImages: false
 }
 export type Preferences = typeof defaults
 type Key = keyof Preferences
 const sections = {
   formatting: ['onSave', 'onType'],
-  editing: ['suggestLabels', 'suggestCitations', 'autoDiagnostics'],
+  editing: ['suggestLabels', 'crossProjectReferences', 'suggestCitations', 'autoDiagnostics'],
   reading: ['numberReferences', 'previewReferences', 'previewCitations', 'foldCode', 'zoomImages']
 } as const
 
@@ -41,6 +41,9 @@ export class AdapterSettings extends PluginSettingTab {
       { type: 'group', heading: label('编辑', 'Editing'), items: [
         toggle('suggestLabels', label('补全交叉引用', 'Suggest cross-references'),
           label('输入 @ 时列出可以引用的 Quarto 标签。', 'Show matching Quarto labels when you type @.')),
+        toggle('crossProjectReferences', label('跨项目引用', 'Cross-project references'),
+          label('补全、跳转和诊断时，在整个笔记库中查找 Quarto 标签。关闭时仅查找当前项目和文档包含的文件。',
+            'Search the entire vault for Quarto labels in suggestions, navigation, and diagnostics. Turn off to search only the current project and included files.')),
         toggle('suggestCitations', label('补全文献引用', 'Suggest citations'),
           label('输入 @ 后，按标题、作者、年份或引用键查找文献。', 'Type @ to find a reference by title, author, year, or citation key.')),
         toggle('autoDiagnostics', label('自动检查 Quarto 文档', 'Check Quarto documents automatically'),

@@ -51,6 +51,16 @@ test('代码围栏和软换行中的示例、公式、注释、网址、转义�
   assert.deepEqual(inputs.issues, [])
 })
 
+test('忽略 HTML 行内代码及禁用短代码的围栏，同时检查链接内的图片和启用的文件引用', () => {
+  const inputs = scan(['示例 <CODE>@fig-example ![](example.png)</code> 和 <a href="p"><img src="real.png"></a>',
+    '~~~{.markdown shortcodes=false}', '{{< include example.md >}}', '~~~',
+    '~~~{r}', '#| shortcodes: false', '{{< include example.R >}}', '~~~',
+    '~~~{r}', '{{< include real.R >}}', '~~~', '详见 {{< include my%20note.md >}}。'])
+  assert.deepEqual([...inputs.references], [])
+  assert.deepEqual([...inputs.images.keys()], ['book/chapters/real.png'])
+  assert.deepEqual([...inputs.resources.keys()], ['book/chapters/real.R', 'book/chapters/my note.md'])
+})
+
 test('区分 YAML、代码、公式和嵌套 Div 的结构问题，并定位原始行', () => {
   assert.deepEqual(scan(['\uFEFF---', 'title: A', 'title: B', '...']).issues, [
     { kind: 'yaml', value: 'DUPLICATE_KEY', lines: [2] }

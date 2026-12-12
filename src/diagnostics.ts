@@ -2,18 +2,17 @@ import { ItemView, MarkdownView, Platform, Plugin, setIcon, TFile, type TAbstrac
 import { isQmd, type NoteIndex } from './indexing'
 import { clearDocumentTree } from './format-markdown'
 import { label } from './language'
-import { lintInputs, resolveLint, resourcePath, type LintInputs, type LintIssue } from './lint'
+import { lintInputs, resolveLint, type LintInputs, type LintIssue } from './lint'
 import type { ProjectContext } from './metadata'
 import type { Navigation } from './navigation'
 import type { ProjectFiles } from './projects'
 import type { AdapterSettings } from './settings'
-import { hasSourceTarget, parseDocument, subfigureParent, type QuartoDocument } from './syntax'
+import { parseDocument, subfigureParent, type QuartoDocument } from './syntax'
 
 const viewType = 'quarto-document-diagnostics'
 const title = () => label('Quarto 文档诊断', 'Quarto document diagnostics')
 const checkNow = () => label('立即检查', 'Check now')
 const countText = (count: number) => label(count + ' 个问题', count + (count === 1 ? ' issue' : ' issues'))
-type IncludedDocument = Pick<QuartoDocument, 'targets' | 'includes'>
 
 function message(issue: LintIssue) {
   const value = issue.value
@@ -114,7 +113,6 @@ export class DocumentDiagnostics {
   private timer?: number
   private alive = true
   private snapshot?: { path: string, source: string, context: ProjectContext, doc: QuartoDocument, inputs: LintInputs, dependencies: Set<string> }
-  private includes = new WeakMap<TFile, Promise<IncludedDocument>>()
   private bar?: { item: HTMLElement, button: HTMLButtonElement }
 
   constructor(private plugin: Plugin, private projects: ProjectFiles, private index: NoteIndex,
@@ -148,19 +146,13 @@ export class DocumentDiagnostics {
     plugin.registerEvent(workspace.on('editor-change', (_editor, info) => {
       if (info.file && info.file === this.file) this.schedule(false, true)
     }))
-    const invalidate = (file: TAbstractFile) => {
-      if (!(file instanceof TFile)) return
-      this.includes.delete(file)
-    }
     const changed = (file: TAbstractFile, before?: string) => {
-      invalidate(file)
       if (file === this.file || [file.path, before].some(path => path && this.dependsOn(path, !(file instanceof TFile)))) this.schedule()
     }
     plugin.registerEvent(vault.on('create', file => changed(file)))
     plugin.registerEvent(vault.on('delete', file => changed(file)))
     plugin.registerEvent(vault.on('rename', changed))
     plugin.registerEvent(vault.on('modify', file => {
-      invalidate(file)
       if (file === this.file) {
         if (this.documentView(this.file)?.getMode() !== 'source') this.schedule()
       } else if (this.snapshot?.doc.bibliographies.includes(file.path) || this.snapshot?.dependencies.has(file.path)) this.schedule()
@@ -174,7 +166,9 @@ export class DocumentDiagnostics {
       if (before.some(t => watched.has(t.id)) || after.some(t => watched.has(t.id))) this.schedule()
     }))
     plugin.register(projects.onChange(() => this.schedule()))
-    plugin.register(settings.onChange('editing', key => { if (key === 'autoDiagnostics') this.schedule(false, true) }))
+    plugin.register(settings.onChange('editing', key => {
+      if (key === 'autoDiagnostics' || key === 'crossProjectReferences') this.schedule(false, true)
+    }))
     plugin.register(() => {
       this.alive = false
       this.revision++
@@ -226,37 +220,6 @@ export class DocumentDiagnostics {
       view instanceof MarkdownView && view.file === file)
   }
 
-  private async includedDocuments(paths: ReadonlySet<string>, source: string, root: string | undefined, dependencies: Set<string>) {
-    const documents: IncludedDocument[] = []
-    for (const path of paths) dependencies.add(path)
-    for (const path of dependencies) {
-      if (path === source || !/\.(?:q?md|markdown)$/i.test(path)) continue
-      const { vault } = this.plugin.app
-      const file = vault.getFileByPath(path)
-      if (!file) continue
-      let reading = this.includes.get(file)
-      if (!reading) {
-        reading = vault.cachedRead(file).then(text => {
-          const { targets, includes } = parseDocument(text)
-          return { targets, includes }
-        })
-        this.includes.set(file, reading)
-      }
-      let included: IncludedDocument
-      try { included = await reading } catch {
-        if (this.includes.get(file) === reading) this.includes.delete(file)
-        throw Error('Could not read ' + path)
-      }
-      documents.push(included)
-      for (const include of included.includes) {
-        if (include.code) continue
-        const nested = resourcePath(include.path, source, root)
-        if (nested) dependencies.add(nested)
-      }
-    }
-    return documents
-  }
-
   private async check(file: TFile, revision: number) {
     const { vault, metadataCache } = this.plugin.app
     try {
@@ -267,19 +230,17 @@ export class DocumentDiagnostics {
       const context = this.projects.forFile(path)
       let data = this.snapshot
       if (!data || data.source !== source || data.context !== context || data.path !== path) {
-        const cached = editor && this.navigation.editorDocuments.get(editor)
-        const doc = cached && cached.path === path && cached.source === source && cached.context === context ?
-          cached.doc : parseDocument(source, context, path)
+        const doc = editor ? this.navigation.documentFor(editor, path, source) : parseDocument(source, context, path)
         data = { source, path, context, doc, inputs: lintInputs(doc, path), dependencies: new Set() }
         this.snapshot = data
       }
-      const dependencies = new Set<string>()
+      const dependencies = new Set(data.inputs.includes)
       data.dependencies = dependencies
-      const [sources, included] = await Promise.all([this.navigation.bibliography.sources(data.doc, file),
-        data.inputs.references.size && data.inputs.includes.size ? this.includedDocuments(data.inputs.includes, path, context.root, dependencies) : undefined])
+      const [sources, scope] = await Promise.all([this.navigation.bibliography.sources(data.doc, file),
+        data.inputs.references.size ? this.index.scope(file, data.doc, dependencies) : undefined])
       if (this.revision !== revision) return
       this.issues = resolveLint(data.inputs, sources,
-        id => !!included?.some(doc => hasSourceTarget(doc.targets, id)) || this.index.hasTargetElsewhere(id, file, other => this.projects.forFile(other).root === context.root),
+        id => !!scope && this.index.find(id, scope).length > 0,
         (target, wiki) => !!(wiki ? metadataCache.getFirstLinkpathDest(target, path) : vault.getFileByPath(target)))
       this.phase = 'ready'
     } catch (error) {

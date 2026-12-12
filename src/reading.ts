@@ -12,7 +12,6 @@ import { parseAttributes, readingVisibility, type Attributes } from './inline'
 import { label } from './language'
 import type { AdapterSettings } from './settings'
 import { ReferencePreviews } from './reference-preview'
-import { isBibliographyPath } from './citations'
 
 interface ParsedSection { pos: { start: Loc, end: Loc }, html?: string }
 interface ParsedSections { sections: ParsedSection[] }
@@ -30,7 +29,7 @@ interface SectionRenderer {
 interface ReadingState {
   renderer: SectionRenderer
   path: string
-  bibliographies: readonly string[]
+  resources: ReadonlySet<string>
 }
 
 function mapLocation(loc: Loc, model: Projection, end: boolean) {
@@ -55,7 +54,7 @@ function markEquations(section: ParsedSection, model: Projection) {
 }
 
 function patchParser(proto: SectionRenderer, modelFor: (path: string, text: string) => Projection,
-  renderers: WeakMap<HTMLElement, ReadingState>) {
+  track: (el: HTMLElement, state: ReadingState) => void) {
   const wrap = (parse: () => void) => function(this: SectionRenderer) {
     const path = this.owner?.path
     if (!path || !isQmd(path)) return parse.call(this)
@@ -64,7 +63,9 @@ function patchParser(proto: SectionRenderer, modelFor: (path: string, text: stri
       get(target, property): unknown {
         if (property === 'text') {
           model = modelFor(path, target.text)
-          if (target.sizerEl) renderers.set(target.sizerEl, { renderer: target, path, bibliographies: model.doc.bibliographies })
+          if (target.sizerEl) track(target.sizerEl, {
+            renderer: target, path, resources: new Set([...model.doc.bibliographies, ...model.diagramFiles])
+          })
           return model.text
         }
         if (property === 'parseFinish') return (_: string, result: ParsedSections) => {
@@ -161,6 +162,11 @@ function tabset(callout: HTMLElement, group?: TabGroup) {
 export function adaptReading(plugin: Plugin, navigation: Navigation, projects: ProjectFiles, settings: AdapterSettings) {
   const models = new Map<string, Projection>()
   const renderers = new WeakMap<HTMLElement, ReadingState>()
+  const readers = new Set<WeakRef<HTMLElement>>()
+  const track = (el: HTMLElement, state: ReadingState) => {
+    if (!renderers.has(el)) readers.add(new WeakRef(el))
+    renderers.set(el, state)
+  }
   const tabGroups = new Map<string, TabGroup>()
   const lightboxes = new Lightboxes(plugin.app)
   const previews = new ReferencePreviews(plugin.app, settings.values)
@@ -207,23 +213,19 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
   const refreshResource = (file: TAbstractFile, oldPath?: string) => {
     const paths = new Set<string>()
     const folder = file instanceof TFolder
-    const usesBibliography = (bibliographies: readonly string[]) => bibliographies.some(bib => bib === file.path || bib === oldPath ||
-      folder && (bib.startsWith(file.path + '/') || oldPath && bib.startsWith(oldPath + '/')))
+    const changed = (path: string) => path === file.path || path === oldPath ||
+      folder && (path.startsWith(file.path + '/') || !!oldPath && path.startsWith(oldPath + '/'))
     const mark = (path: string) => { models.delete(path); paths.add(path) }
     for (const [path, model] of models) {
-      if (usesBibliography(model.doc.bibliographies)) mark(path)
+      if (model.doc.bibliographies.some(changed)) mark(path)
       else if (model.diagramFiles.has(file.path) || oldPath && model.diagramFiles.has(oldPath)) paths.add(path)
     }
-    if (folder || isBibliographyPath(file.path) || oldPath && isBibliographyPath(oldPath)) {
-      const inspect = (el: HTMLElement) => {
-        const state = renderers.get(el)
-        if (state && state.path === state.renderer.owner.path && usesBibliography(state.bibliographies)) mark(state.path)
-      }
-      for (const view of views()) {
-        const sizer = rendererFor(view)?.sizerEl
-        if (sizer) inspect(sizer)
-        view.previewMode.containerEl.querySelectorAll<HTMLElement>('.markdown-preview-sizer').forEach(inspect)
-      }
+    for (const reader of readers) {
+      const el = reader.deref()
+      if (!el) { readers.delete(reader); continue }
+      const state = renderers.get(el)
+      if (!state || paths.has(state.path) || state.path !== state.renderer.owner.path) continue
+      for (const path of state.resources) if (changed(path)) { mark(state.path); break }
     }
     refreshPaths(paths)
   }
@@ -240,7 +242,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
       const proto = Object.getPrototypeOf(renderer) as SectionRenderer
       if (patched.has(proto)) continue
       patched.add(proto)
-      const undo = patchParser(proto, modelFor, renderers)
+      const undo = patchParser(proto, modelFor, track)
       plugin.register(() => { undo(); for (const v of views()) if (isQmd(v.file?.path)) v.previewMode.rerender(true) })
       for (const v of views()) if (isQmd(v.file?.path)) v.previewMode.rerender(true)
     }
@@ -280,8 +282,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
         event.preventDefault()
         event.stopPropagation()
         previews.close()
-        const targets = currentModel()?.doc.targets.get(id)
-        navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, targets?.length === 1 ? targets[0].line : undefined)
+        navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, currentModel()?.doc)
       }
     }
     if (!container) for (const link of el.querySelectorAll<HTMLElement>('[data-qmd-cite]')) {

@@ -1,7 +1,9 @@
 import { around } from 'monkey-around'
-import { iterateRefs, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type MetadataCache, type Reference } from 'obsidian'
-import { hasSourceTarget, parseDocument, type Target } from './syntax'
-import { emptyRecord, resolvePath } from './metadata'
+import { iterateRefs, MarkdownView, Modal, Notice, parseLinktext, Plugin, TFile, type CachedMetadata, type Editor, type MetadataCache, type Reference } from 'obsidian'
+import { parseDocument, subfigureParent, type QuartoDocument, type Target } from './syntax'
+import { emptyRecord, resolvePath, resourcePath } from './metadata'
+import type { ProjectFiles } from './projects'
+import type { Preferences } from './settings'
 import { label } from './language'
 
 type EachRef = (ref: Reference) => void
@@ -30,13 +32,73 @@ interface HostCache extends MetadataCache {
 }
 
 export interface Destination extends Target { file: TFile }
+type IncludedDocument = Pick<QuartoDocument, 'targets' | 'includes'>
+interface ReferenceScope {
+  documents: Map<TFile, IncludedDocument>
+  accepts(file: TFile): boolean
+}
 type TargetListener = (file: TFile, before: Destination[], after: Destination[]) => void
 
 export function isQmd(path: string | undefined) {
   return !!path && /\.qmd$/i.test(path)
 }
 
+interface HeadingChanges {
+  data: Map<string, { reference: Reference }[]>
+  add(path: string, change: { reference: Reference }): void
+}
+
+interface HeadingRename {
+  file: TFile
+  editor: Editor
+  tokenRange: { start: number, end: number }
+  oldHeading: string
+  inputEl: HTMLTextAreaElement
+  replaceHeadingText(line: string, name: string): string
+  getChanges(name: string): HeadingChanges
+}
+
+function adaptHeadingRename(modal: Modal & Partial<HeadingRename>) {
+  if (!isQmd(modal.file?.path) || !modal.editor || !modal.tokenRange || !modal.inputEl ||
+    typeof modal.oldHeading !== 'string' || typeof modal.replaceHeadingText !== 'function' || typeof modal.getChanges !== 'function') return
+  const editor = modal.editor, range = modal.tokenRange
+  const line = editor.offsetToPos(range.start).line
+  const source = editor.getValue(), doc = parseDocument(source)
+  const heading = doc.headings.get(line), original = doc.lines[line]
+  const start = /^ {0,3}#{1,6}\s+/.exec(original)?.[0].length
+  if (!heading || !start || !original.startsWith(heading.text, start) || source.slice(range.start, range.end) !== original) return
+  const raw = modal.oldHeading
+  const replace = (name: string) => original.slice(0, start) + name + original.slice(start + heading.text.length)
+  modal.inputEl.value = modal.oldHeading = heading.text
+  modal.replaceHeadingText = (_, name) => replace(name)
+  const identifier = (document: QuartoDocument) => {
+    for (const [id, targets] of document.targets) {
+      if (targets.length === 1 && !targets[0].explicit && targets[0].line === line) return id
+    }
+  }
+  const slug = identifier(doc)
+  const titles = new Set(Array.from(doc.headings.values(), h => h.text.toLowerCase()))
+  const aliases = [raw, slug].filter((value): value is string => !!value && !titles.has(value.toLowerCase()))
+  if (!aliases.length) return
+  const getChanges = modal.getChanges
+  modal.getChanges = function(name) {
+    const changes = getChanges.call(this, name)
+    for (const oldHeading of aliases) {
+      const after = oldHeading === slug ? identifier(parseDocument(source.slice(0, range.start) + replace(name) + source.slice(range.end))) : name
+      if (!after || after === oldHeading) continue
+      const alias = Object.assign(Object.create(this) as HeadingRename, { oldHeading })
+      const anchors = getChanges.call(alias, after)
+      for (const [path, updates] of anchors.data) {
+        const handled = new Set(changes.data.get(path)?.map(update => update.reference))
+        for (const update of updates) if (!handled.has(update.reference)) changes.add(path, update)
+      }
+    }
+    return changes
+  }
+}
+
 export class NoteIndex {
+  private includes = new WeakMap<TFile, Promise<IncludedDocument>>()
   private entries = new Map<TFile, { cache: CachedMetadata, targets: Destination[], relativeLinks: Set<string> }>()
   private byId = new Map<string, Set<Destination>>()
   private targetListeners = new Set<TargetListener>()
@@ -49,7 +111,7 @@ export class NoteIndex {
   private active = true
   private host: HostCache
 
-  constructor(private plugin: Plugin) {
+  constructor(private plugin: Plugin, private projects: ProjectFiles, private prefs: Preferences) {
     this.host = plugin.app.metadataCache as HostCache
   }
 
@@ -62,6 +124,12 @@ export class NoteIndex {
       return
     }
     const entries = this.entries
+    plugin.register(around(Modal.prototype, {
+      open: next => function(this: Modal) {
+        if (this.app === plugin.app) adaptHeadingRename(this)
+        return next.call(this)
+      }
+    }))
     const cacheFor = (path: string) => {
       const file = vault.getFileByPath(path)
       return file ? entries.get(file)?.cache : undefined
@@ -93,7 +161,11 @@ export class NoteIndex {
         if (cache) visitReferences(cache, callback)
       },
       applyUpdates(file, updates) { return markdownUpdates.updateInternalLinks(new Map([[file.path, updates]])) },
-      async renameSubpath() {}
+      async renameSubpath(file) {
+        if (!isQmd(file.path)) return
+        const view = workspace.getActiveViewOfType(MarkdownView)
+        if (view?.file === file && view.getMode() === 'source') await view.save()
+      }
     }
     if (!host.linkUpdaters.qmd) {
       host.linkUpdaters.qmd = updater
@@ -108,10 +180,12 @@ export class NoteIndex {
       }
     }))
     plugin.registerEvent(vault.on('modify', file => {
+      if (file instanceof TFile) this.includes.delete(file)
       if (file instanceof TFile && isQmd(file.path)) this.enqueue(file)
     }))
     plugin.registerEvent(vault.on('rename', (file, before) => {
       if (!(file instanceof TFile)) return
+      this.includes.delete(file)
       if (isQmd(before)) this.forget(file)
       if (isQmd(file.path)) this.enqueue(file)
       const oldName = before.split('/').pop()!
@@ -120,6 +194,7 @@ export class NoteIndex {
       if (file.extension === 'md') this.refreshCompetingName(file.basename)
     }))
     plugin.registerEvent(vault.on('delete', file => {
+      if (file instanceof TFile) this.includes.delete(file)
       if (file instanceof TFile && isQmd(file.path)) {
         this.forget(file)
         this.refreshLinks(file.name, file.basename)
@@ -151,14 +226,61 @@ export class NoteIndex {
     })
   }
 
-  find(id: string, source: string) {
-    const matches = Array.from(this.byId.get(id) ?? [])
-    const local = matches.filter(target => target.file.path === source)
-    return local.length ? local : matches
+  async scope(current: TFile, doc: QuartoDocument, dependencies?: Set<string>): Promise<ReferenceScope> {
+    const { vault } = this.plugin.app
+    const documents = new Map<TFile, IncludedDocument>([[current, doc]])
+    const source = current.path, root = this.projects.forFile(source).root
+    const paths = dependencies ?? new Set<string>()
+    const collect = (document: IncludedDocument) => {
+      for (const include of document.includes) {
+        if (include.code) continue
+        const path = resourcePath(include.path, source, root)
+        if (path) paths.add(path)
+      }
+    }
+    if (!dependencies) collect(doc)
+    for (const path of paths) {
+      if (path === source || !/\.(?:q?md|markdown)$/i.test(path)) continue
+      const file = vault.getFileByPath(path)
+      if (!file || documents.has(file)) continue
+      let reading = this.includes.get(file)
+      if (!reading) {
+        reading = vault.cachedRead(file).then(text => {
+          const { targets, includes } = parseDocument(text)
+          return { targets, includes }
+        })
+        this.includes.set(file, reading)
+      }
+      try {
+        const included = await reading
+        documents.set(file, included)
+        collect(included)
+      } catch (error) {
+        if (this.includes.get(file) === reading) this.includes.delete(file)
+        console.error('Quarto Adapter', path, error)
+      }
+    }
+    const accepts = (file: TFile) => !documents.has(file) && (this.prefs.crossProjectReferences || this.projects.forFile(file.path).root === root)
+    return { documents, accepts }
   }
 
-  hasTargetElsewhere(id: string, source: TFile, inScope: (path: string) => boolean) {
-    return hasSourceTarget(this.byId, id, target => target.file !== source && inScope(target.file.path))
+  find(id: string, scope: ReferenceScope) {
+    const collect = (key: string, dynamic = false) => {
+      const results: Destination[] = []
+      for (const [file, doc] of scope.documents) {
+        for (const target of doc.targets.get(key) ?? []) if (!dynamic || target.dynamicSubfigures) results.push({ ...target, file })
+      }
+      for (const target of this.byId.get(key) ?? []) {
+        if ((!dynamic || target.dynamicSubfigures) && scope.accepts(target.file)) results.push(target)
+      }
+      return results
+    }
+    const exact = collect(id), parent = subfigureParent(id)
+    return !exact.length && parent ? collect(parent, true) : exact
+  }
+
+  inFile(id: string, file: TFile) {
+    return this.find(id, { documents: new Map(), accepts: other => other === file })
   }
 
   onTargetsChanged(listener: TargetListener) {
@@ -166,21 +288,21 @@ export class NoteIndex {
     return () => { this.targetListeners.delete(listener) }
   }
 
-  all() { return Array.from(this.entries.values()).flatMap(entry => entry.targets) }
-
-  suggestions(query: string, current: TFile, limit: number) {
-    const matches: Destination[] = []
-    const term = query.toLowerCase()
-    const collect = (targets: Destination[]) => {
-      for (const target of targets) if (target.explicit && target.id.toLowerCase().includes(term)) {
-        matches.push(target)
-        if (matches.length === limit) return
-      }
+  *all(scope?: ReferenceScope) {
+    if (scope) for (const [file, doc] of scope.documents) {
+      for (const targets of doc.targets.values()) for (const target of targets) yield { ...target, file }
     }
-    collect(this.entries.get(current)?.targets ?? [])
-    for (const [file, entry] of this.entries) {
-      if (matches.length === limit) break
-      if (file !== current) collect(entry.targets)
+    for (const [file, entry] of this.entries) if (!scope || scope.accepts(file)) yield* entry.targets
+  }
+
+  async suggestions(query: string, current: TFile, doc: QuartoDocument, limit: number) {
+    const matches: { id: string, title: string, path: string }[] = []
+    const term = query.toLowerCase()
+    for (const { id, title, explicit, file } of this.all(await this.scope(current, doc))) {
+      if (explicit && id.toLowerCase().includes(term) && !/[{}\s]/u.test(id)) {
+        matches.push({ id, title, path: file.path })
+        if (matches.length === limit) break
+      }
     }
     return matches
   }
@@ -235,18 +357,21 @@ export class NoteIndex {
         this.pending.delete(file)
         const version = this.versions.get(file)
         const path = file.path
+        const stale = () => !this.active || this.versions.get(file) !== version || file.path !== path
         try {
           const text = await this.plugin.app.vault.cachedRead(file)
-          const doc = parseDocument(text)
+          if (stale()) continue
           const metadataText = text.replace(/^([ \t]*\$\$[^\r\n]*?)([ \t]*\{[^{}\r\n]+\}[ \t]*)(?=\r?$)/gm,
             (_, math: string, attrs: string) => math + ' '.repeat(attrs.length))
           const cache = await this.host.computeMetadataAsync(new TextEncoder().encode(metadataText).buffer)
-          if (!cache || !this.active || this.versions.get(file) !== version || file.path !== path) continue
+          if (!cache || stale()) continue
+          const doc = parseDocument(text)
           for (const heading of cache.headings ?? []) {
             const parsed = doc.headings.get(heading.position.start.line)
             if (parsed && doc.attributes.has(heading.position.start.line)) heading.heading = parsed.text
           }
-          const targets = Array.from(doc.targets.values()).flatMap(group => group.map(t => ({ ...t, file })))
+          const targets: Destination[] = []
+          for (const group of doc.targets.values()) for (const target of group) targets.push({ ...target, file })
           const before = this.removeTargets(file)
           const relativeLinks = new Set<string>()
           for (const ref of [...(cache.links ?? []), ...(cache.embeds ?? [])]) {
@@ -264,7 +389,7 @@ export class NoteIndex {
           this.host.queueFileForLinkResolution(file)
           this.host.trigger('changed', file, text, cache)
         } catch (error) {
-          if (this.active && this.versions.has(file)) console.error(label('Quarto Adapter 索引失败', 'Quarto Adapter could not index the file'), path, error)
+          if (!stale()) console.error(label('Quarto Adapter 索引失败', 'Quarto Adapter could not index the file'), path, error)
         }
         if (performance.now() - lastYield > 16) {
           await new Promise<void>(resolve => window.setTimeout(resolve, 0))

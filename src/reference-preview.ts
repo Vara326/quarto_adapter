@@ -71,7 +71,7 @@ class ReferencePopover extends ObsidianPopover {
       await MarkdownRenderer.render(this.previews.app, markdown, content, path, this)
       if (this.previews.current !== this) return
       content.querySelector<HTMLElement>(':scope > .callout.is-collapsed > .callout-title')?.click()
-      const listing = content.querySelector<HTMLDetailsElement>(':scope > .qmd-cell > details')
+      const listing = content.querySelector<HTMLDetailsElement>(':scope > .qmd-cell > details, :scope > .qmd-cell-pair > .qmd-cell > details')
       if (listing) listing.open = true
     } catch {
       if (this.previews.current === this) content.setText(label('无法预览此引用。', 'This reference could not be previewed.'))

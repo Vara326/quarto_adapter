@@ -2,7 +2,7 @@ import { diffArrays, diffChars } from 'diff'
 import type { SyntaxNode } from '@lezer/common'
 import { format_qmd_with_options } from '../vendor/panache/bindings.mjs'
 import { documentTree, frontmatterLength, markdown, markdownContainers, replaceSpans, type Span } from './format-markdown.ts'
-import { formattingStructure } from './syntax.ts'
+import { formattingStructure, wrappedBlockAttributes } from './syntax.ts'
 
 export interface FormatEdit extends Span { insert: string }
 export type FormatScope = 'document' | 'block' | 'opener' | 'line'
@@ -60,9 +60,37 @@ function inspectMarkdown(text: string, scope: 'document' | 'block') {
   return { groups, unfinished: unfinished || unfinishedMarkup(tree.topNode, body) }
 }
 
-function format(text: string) {
+function panache(text: string) {
   return format_qmd_with_options(text, undefined, 'quarto', 'preserve', 'preserve', 'lf', 'preserve', 'verbatim',
     'preserve', undefined, undefined, undefined, undefined, 'preserve')
+}
+
+function format(text: string) {
+  if (!/[^\s#]#+[ \t]*(?:\{|\r?$)|^ {0,3}#{1,6}[ \t]+[^\r\n]*\{[^}\r\n]*$/m.test(text)) return panache(text)
+  const lines = text.split('\n')
+  const protectedText: string[] = []
+  let marker = 'quarto-adapter-heading-'
+  while (text.includes(marker)) marker += marker
+  const protect = (value: string) => marker + protectedText.push(value) + '-end'
+  for (let i = 0; i < lines.length; i++) {
+    if (!/(?:^|[ \t>])#{1,6}[ \t]+/.test(lines[i])) continue
+    const prefix = /^ {0,3}#{1,6}[ \t]+/.exec(lines[i])?.[0]
+    const wrapped = prefix && wrappedBlockAttributes(lines, i)
+    if (prefix && wrapped) {
+      const heading = lines.slice(i, wrapped.end + 1).join('\n')
+      lines[i] = prefix + protect(heading.slice(prefix.length))
+      for (let j = i + 1; j <= wrapped.end; j++) lines[j] = ''
+      i = wrapped.end
+    } else lines[i] = lines[i].replace(/(?<=[^\s#])#+(?=[ \t]*(?:\{|\r?$))/g, protect)
+  }
+  if (!protectedText.length) return panache(text)
+  const result = panache(lines.join('\n'))
+  let restored = 0
+  const output = result.replace(new RegExp(marker + '(\\d+)-end', 'g'), (_, index: string) => {
+    if (Number(index) !== restored + 1) return marker
+    return protectedText[restored++]
+  })
+  return restored === protectedText.length && !output.includes(marker) ? output : text
 }
 
 function preserveAdjacentWhitespace(original: string, formatted: string, codeBefore: boolean, codeAfter: boolean) {

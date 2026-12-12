@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { inlineParts, parseAttributes } from '../src/inline.ts'
 import { dimension, project, textStyle } from '../src/projection.ts'
-import { openBlockAttribute, parseDocument } from '../src/syntax.ts'
+import { openBlockAttribute, parseDocument, sourceTargets } from '../src/syntax.ts'
 import { resolveLanguage } from '../src/language.ts'
 
 const fixture = readFileSync(new URL('./fixtures/Study.qmd', import.meta.url), 'utf8')
@@ -85,6 +85,32 @@ test('图、子图、表、定理和章节的标题与引用共用文档的语�
   const tabs = project('::: {.panel-tabset}\n## Tab\n### Topic {#sec-inside}\n:::\n\n## After {#sec-after}').doc.numbering.references
   assert.equal(tabs.get('sec-inside').number, '0.1')
   assert.equal(tabs.get('sec-after').number, '1')
+})
+
+test('标题保留名称里的井号和转义花括号，带下划线的标题也显示章节编号', () => {
+  const source = ['---', 'number-sections: true', '---', '# C# {#sec-csharp}', '',
+    '语法 {#sec-syntax}', '---', '', '## C# ##', '', '## 示例 \\{#sec-example}'].join('\n')
+  const view = project(source)
+  assert.equal(view.doc.targets.get('sec-csharp')[0].title, 'C#')
+  assert.equal(view.doc.headings.get(8).text, 'C#')
+  assert.equal(view.doc.targets.has('sec-example'), false)
+  assert.match(view.text, /^1\.1 语法<span /m)
+  assert.equal(view.doc.numbering.references.get('sec-syntax').number, '1.1')
+  assert.equal(view.text.split('\n').length, view.lines.length)
+})
+
+test('隐藏内容、提示框和页签的一级标题不引入额外的章节层级', () => {
+  for (const block of ['.content-hidden when-format="html"', '.callout-note', '.panel-tabset']) {
+    const view = project(['::: {' + block + '}', '# Title', '', 'Body', ':::', '', '## Start {#sec-start}'].join('\n'))
+    assert.equal(view.doc.numbering.references.get('sec-start').number, '1', block)
+  }
+  const preface = project('# 前言 {.unnumbered}\n\n## 方法 {#sec-methods}')
+  assert.equal(preface.doc.numbering.references.get('sec-methods').number, '0.1')
+})
+
+test('省略交叉引用前缀时保留单词尾部和转义的连字符', () => {
+  const view = project('## Test {#sec-a}\n\nword-@sec-a \\-@sec-a -@sec-a')
+  assert.equal(view.text.split('\n').at(-1).replace(/<[^>]+>/g, ''), 'word-Section\u00a01 \\-Section\u00a01 1')
 })
 
 test('章节编号使用安全整数偏移，并在上级章节切换时重置子章节', () => {
@@ -225,6 +251,14 @@ test('YAML、代码示例、原始 HTML 与注释中的语法保持原文', () =
   assert.match(project('---\n\n# Heading').text, /# Heading/)
 })
 
+test('没有书目时也保留 HTML 链接、代码和跨行示例内的引用原文', () => {
+  const lines = ['<a href="p">@fig-link</a> <CODE>@fig-code</code>', '', '示例 `开始', '@fig-example`，<!-- 注释',
+    '@fig-comment --> 见 @fig-real。', '', '[跨行链接', '@fig-text](url)']
+  const view = project(lines.join('\r\n'))
+  assert.deepEqual(view.text.split('\n').map(line => line.replace(/<a class="qmd-reference"[^>]*>([^<]+)<\/a>/g, '$1')), lines)
+  assert.deepEqual([...view.text.matchAll(/data-qmd-ref="([^"]+)"/g)].map(match => match[1]), ['fig-real'])
+})
+
 test('图表标题、属性、嵌套页签与原生任务列表', () => {
   const text = '::: {.panel-tabset}\n## One\n- [ ] task\n## Two\n\n| a |\n|---|\n| 2 |\n\n: Results {#tbl-values}\n:::'
   const view = project(text)
@@ -243,12 +277,42 @@ test('代码清单的属性顺序、引擎旧式命名与单行公式', () => {
   assert.match(view.text, /qmd-cell-0-python/)
 })
 
+test('代码清单和计算结果分别编号、预览并遵守显示选项', () => {
+  const source = ['![First](one.svg){#fig-one}', '', '@lst-fit and @fig-fit.', '',
+    '~~~{r}', '#| label: fig-fit', '#| fig-cap: Fit', '#| lst-label: lst-fit', '#| lst-cap: Code', 'plot(x)', '~~~',
+    '', '~~~{#lst-next .python lst-cap="Next"}', 'x = 1', '~~~'].join('\n')
+  const view = project(source)
+  assert.deepEqual([...view.doc.numbering.references.values()].map(ref => ref.title),
+    ['Figure\u00a01', 'Listing\u00a01', 'Figure\u00a02', 'Listing\u00a02'])
+  assert.match(view.text, /href="#lst-fit">Listing\u00a01<\/a> and .*href="#fig-fit">Figure\u00a02</)
+  for (const id of ['lst-fit', 'fig-fit']) assert.match(view.preview(id), /plot\(x\)/)
+  const hidden = project(source.replace('plot(x)', '#| include: false\nplot(x)'))
+  assert.equal(hidden.doc.numbering.references.get('lst-next').number, '1')
+  for (const id of ['lst-fit', 'fig-fit']) assert.equal(hidden.preview(id), undefined)
+  const output = project(source.replace('plot(x)', '#| echo: false\nplot(x)'))
+  assert.equal(output.preview('lst-fit'), undefined)
+  assert.equal(output.doc.numbering.references.get('fig-fit').number, '2')
+  assert.equal(output.doc.numbering.references.get('lst-next').number, '1')
+  const raw = project(source, undefined, undefined, { numberReferences: false })
+  assert.match(raw.text, /href="#lst-fit">@lst-fit<\/a> and .*href="#fig-fit">@fig-fit</)
+})
+
 test('同一行上的属性修改会使阅读视图刷新', () => {
   for (const source of ['![A](a.png){#fig-x width=40%}', '# Title {#sec-a .smallcaps}', '::: {.callout-tip icon=false}\nbody\n:::']) {
     const changed = source.replace('40%', '70%').replace('.smallcaps', '.underline').replace('icon=false', 'icon=true')
     assert.notEqual(project(source).text, project(changed).text)
   }
   assert.equal(textStyle(parseAttributes('{style="color: red; position:fixed; background-color:url(a)"}')), 'color:red')
+})
+
+test('动态子图回到生成它的单元，显式标签优先，固定数量的子图不越界', () => {
+  const doc = parseDocument(['~~~{r}', '#| label: fig-group', '#| fig-subcap: true', '~~~',
+    '![显式](a.svg){#fig-group-1}', '~~~{r}', '#| label: fig-pair', '#| fig-subcap: [A, B]', '~~~'].join('\n'))
+  const lines = id => sourceTargets(doc.targets, id).map(target => target.line)
+  assert.deepEqual(lines('fig-group-1'), [4])
+  assert.deepEqual(lines('fig-group-2'), [0])
+  assert.deepEqual(lines('fig-pair-2'), [5])
+  assert.deepEqual(lines('fig-pair-3'), [])
 })
 
 test('图形单元解析各自的 YAML 选项，首字母大写的引用指向原标签', () => {
@@ -328,6 +392,15 @@ test('独立文件嵌入、图形与书目路径使用当前文档和最近项�
   assert.match(view.text, /!\[\[\/Book\/piece.qmd\]\]/)
   assert.match(view.text, /!\[\[\/Book\/clips\/demo.mp4\]\]/)
   assert.match(view.text, /data-qmd-resource="..\/notebook.ipynb#cell"/)
+})
+
+test('短代码按库内路径嵌入带空格的文件，编码后的特殊字符不会改变行数或嵌入边界', () => {
+  const source = ['{{< include ../my%20note.qmd >}}', '{{< video a%20clip.mp4 >}}',
+    '{{< include break%0Aline.md >}}', '{{< include a%5D%5D.md >}}', '{{< video https://example.org/v.mp4 >}}']
+  const lines = project(source.join('\n'), undefined, 'part/note.qmd').text.split('\n')
+  assert.equal(lines.length, source.length)
+  assert.deepEqual(lines.slice(0, 2), ['![[/my note.qmd]]', '![[/part/a clip.mp4]]'])
+  for (const line of lines.slice(2)) assert.match(line, /^<a class="qmd-resource"/)
 })
 
 test('书目路径遵循文档声明及 HTML 格式选项，在需要时继承项目书目', () => {

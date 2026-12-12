@@ -1,8 +1,8 @@
 import { conditionLabel, inlineParts, readingVisibility, type Attributes, type InlinePart } from './inline.ts'
 import { blockTitle, parseDocument, type DivBlock, type QuartoDocument } from './syntax.ts'
-import { mapping, resolvePath, scalar, type ProjectContext } from './metadata.ts'
+import { mapping, resolvePath, resourcePath, scalar, type ProjectContext } from './metadata.ts'
 import { shortcodeEnd, shortcodeView } from './shortcodes.ts'
-import { readingNumbers } from './crossrefs.ts'
+import { cellPresentation, readingNumbers } from './crossrefs.ts'
 import { shortAuthors, type Citation, type CitationLookup } from './citations.ts'
 import type { Preferences } from './settings.ts'
 
@@ -34,7 +34,7 @@ export function textStyle(attrs: Attributes) {
 
 function referenceGroup(text: string, parts: InlinePart[], index: number, doc: QuartoDocument) {
   const first = parts[index]
-  const start = (part: InlinePart) => text[part.from - 1] === '-' ? part.from - 1 : part.from
+  const start = (part: InlinePart) => part.suppressed ? part.from - 1 : part.from
   const anchor = (part: InlinePart) => {
     const id = escapeHtml(part.target!)
     const ref = doc.numbering?.references.get(part.target!)
@@ -157,16 +157,15 @@ function projectLine(text: string, doc: QuartoDocument, path?: string) {
     if (view.path && !/[#[\]|\r\n]/.test(view.path)) {
       const include = view.resource === 'include' && /\.(?:qmd|md)$/i.test(view.path)
       const video = view.resource === 'video' && /\.(?:mp4|m4v|mov|webm|ogv)$/i.test(view.path)
-      const target = resolvePath(path, view.path, doc.projectRoot)
-      if ((include || video) && target && target !== path && !/[[\]|]/.test(target)) return '![[/' + target + ']]'
+      const target = resourcePath(view.path, path, doc.projectRoot)
+      if ((include || video) && target && target !== path && !/[#[\]|]/.test(target)) return '![[/' + target + ']]'
     }
   }
   return projectInline(text, doc)
 }
 
-function citationParagraphs(doc: QuartoDocument) {
+function referenceParagraphs(doc: QuartoDocument) {
   const projected = new Map<number, string>()
-  if (!doc.citation) return projected
   const line = (i: number) => {
     const text = doc.lines[i]
     if (!text || doc.literals.has(i) || doc.attributes.has(i) || doc.images.has(i) || doc.headings.has(i) ||
@@ -213,7 +212,7 @@ export function project(source: string, context?: ProjectContext, path?: string,
   if (prefs?.zoomImages) doc.defaults.lightbox ??= true
   if (prefs?.numberReferences !== false && doc.defaults.crossref !== false) doc.numbering = readingNumbers(doc)
   const references = doc.numbering?.references
-  const paragraphs = citationParagraphs(doc)
+  const paragraphs = source.includes('@') ? referenceParagraphs(doc) : undefined
   const captionStarts = new Map<number, string>()
   const tableCaptionLines = new Set(doc.tableHeaders.values())
   for (const block of doc.divs.values()) {
@@ -277,15 +276,16 @@ export function project(source: string, context?: ProjectContext, path?: string,
       line = ''
     } else if (current?.titleLine === i) line = ''
     else if (cell) {
-      recordPreview(cell.options.label, i, cell.end)
+      const { listing, result, hideCode } = cellPresentation(cell, doc)
+      if (listing) recordPreview(listing.id, i, cell.end)
+      if (result || !listing && !hideCode) recordPreview(cell.options.label, i, cell.end)
       if (path && cell.diagram && cell.options.file) {
         const file = resolvePath(path, cell.options.file, doc.projectRoot)
         if (file) diagramFiles.add(file)
       }
       line = line.replace(/\{.*\}\s*$/, info => {
-        const caption = cell.options['fig-cap'] ?? cell.options['tbl-cap'] ?? cell.options['lst-cap'] ?? ''
-        const key = signature((info.trim() === '{' + cell.language + '}' ? '' : info) + (references?.get(cell.options.label)?.caption ?? '') +
-          (caption ? projectInline(caption, doc) : '') + doc.language)
+        const captions = [listing, result].map(cap => cap && [cap.id && references?.get(cap.id)?.caption, cap.text && projectInline(cap.text, doc)])
+        const key = signature((info.trim() === '{' + cell.language + '}' ? '' : info) + JSON.stringify(captions) + doc.language)
         return 'qmd-cell-' + i + '-' + (cell.language || 'text') + defaults + key
       })
     } else if (doc.literals.has(i)) {
@@ -314,9 +314,9 @@ export function project(source: string, context?: ProjectContext, path?: string,
         if (attrs?.data.id) recordPreview(attrs.data.id, i, i)
         if (attrs) line = line.slice(0, attrs.from) + '<span data-qmd-attrs="' + i + '" data-qmd-source="' + escapeHtml(line.slice(attrs.from)) + '"></span>'
         const number = doc.numbering?.headings.get(i)
-        if (number) line = line.replace(/^ {0,3}#{1,6}\s+/, start => start + number + ' ')
+        if (number) line = line.replace(/^ {0,3}(?:#{1,6}\s+)?/, start => start + number + ' ')
       }
-      line = paragraphs.get(i) ?? projectLine(line, doc, path)
+      line = paragraphs?.get(i) ?? projectLine(line, doc, path)
       if (captionStarts.has(i)) line = escapeHtml(captionStarts.get(i)!) + line
       if (doc.tableHeaders.has(i)) {
         const caption = doc.tableHeaders.get(i)

@@ -24,7 +24,7 @@ export default class QuartoAdapter extends Plugin {
     this.addSettingTab(settings)
     registerNewNote(this)
     const projects = new ProjectFiles(this)
-    const index = new NoteIndex(this)
+    const index = new NoteIndex(this, projects, settings.values)
     index.start()
     adaptNativeViews(this)
     const navigation = new Navigation(this, index, projects, settings.values)
