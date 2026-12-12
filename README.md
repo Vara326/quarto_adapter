@@ -13,9 +13,11 @@ If you use Obsidian to manage your notes and Quarto to write academic documents,
 ### Editing and managing notes
 
 - Open and edit `.qmd` files directly in Obsidian.
+- You can also open `.Rmd` and `.rmarkdown` files in the Markdown editor if another plugin has not registered those extensions. The Quarto editing, reading, and indexing features described below apply only to `.qmd` files.
 - Work in Live Preview, Source mode, or Reading view.
 - Create Quarto notes from the context menu or the command palette.
 - Use Obsidian’s full-text search, outline, internal links, backlinks, note embeds, and Properties sidebar.
+- Use Obsidian’s **Rename heading** command on a `.qmd` heading to update links and embeds pointing to it in `.md` and `.qmd` notes. Editing the heading directly leaves links unchanged.
 - The interface supports English and Simplified Chinese, following Obsidian’s language or the system language automatically.
 
 ### Quarto syntax
@@ -37,29 +39,25 @@ You can read these elements directly in Obsidian without rendering the document 
 ### Cross-references and citations
 
 - Cross-reference sections, figures, tables, equations, and more, with numbering and previews in Reading view.
-- Type `@` while editing to find and complete cross-reference labels.
-- Search for Quarto labels and jump to them from the command palette.
-- Type `@` to search document and project references by title, author, year, or citation key. Results show the title, authors, year, and key. Select a result to insert its key. Sources can be BibTeX, BibLaTeX, CSL JSON, or CSL YAML files in the vault, or inline `references` entries.
+- Type `@` to complete a cross-reference label or find and insert a citation by title, author, year, or citation key.
+- Use the command palette to search for Quarto labels and jump to them.
+- By default, suggestions, navigation, and diagnostics look for labels in the current Quarto project and files included in the document. To search the entire vault, enable **Cross-project references** under **Editing** in the plugin settings.
+- References can come from BibTeX, BibLaTeX, CSL JSON, or CSL YAML files in your vault or from inline `references` entries in the document.
 - Reading view shows author–year citations. Hover over a citation or focus it with the keyboard to see the title and full author list. If the entry has a DOI, follow the link to open the original work. Quarto applies the document’s CSL style when you render it.
 
 In the plugin settings, you can adjust reference and citation suggestions, numbering and previews, code folding, and image previews.
 
 ### Document diagnostics
 
-When you open or edit a `.qmd` note, the plugin checks cross-references, duplicate labels, YAML syntax, and unclosed code fences, fenced divs, and display equations. It also checks local files used by images and the `include`, `embed`, and `video` shortcodes. If the document or project declares a bibliography, it checks citation keys in the text, captions, and `nocite`.
-
-The plugin looks up cross-references in the current note, Markdown files brought in with `include`, and indexed notes in the same Quarto project. Notes outside projects can reference one another.
+When you open or edit a `.qmd` note, the plugin automatically checks for problems such as broken references and citations, duplicate labels, YAML syntax errors, unclosed blocks, and missing local files.
 
 Click **Quarto** in the desktop status bar or run **Show Quarto document diagnostics** to see the results in the sidebar. Click a line number to jump to the source. You can also turn off automatic checks in the plugin settings and run a check from the sidebar when needed.
 
 ### Quarto formatting
 
-Run **Format current Quarto note** in the editor to format the entire `.qmd` offline with the bundled Panache formatter. Code blocks, including R and Python, keep their original text, cell options, and blank lines. If the plugin cannot reliably identify a code fence's boundaries, it keeps the original text. One undo restores the note.
+Run **Format current Quarto note** to format the entire `.qmd` file offline while preserving the contents of code blocks. A single undo restores the whole note.
 
-The two automatic formatting options can be enabled independently. Both are off by default.
-
-- **Format on save** writes your current text to disk first, including on autosave. When formatting finishes, the plugin saves the formatted text if you are still editing the same version. If the YAML front matter, a display equation, a code fence, or a Quarto fenced block is still open, it keeps the text as written.
-- **Format while typing** tidies spacing on a heading with attributes or a fenced block opener when you finish the closing `}` or press Enter at the end of the line. For example, `## Method    {#sec-method}` becomes `## Method {#sec-method}`. Pressing Enter after the closing `:::` formats the block you just finished.
+**Format on save** and **Format while typing** are off by default. You can enable them independently in the plugin settings. The first formats the entire note on save, including autosave. The second tidies up the heading or fenced block you just typed.
 
 ## Installation
 
