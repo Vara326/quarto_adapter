@@ -77,8 +77,8 @@ export function resourcePath(url: string, path: string, root?: string) {
   const raw = url.replace(/^<([\s\S]*)>$/, '$1').split(/[?#]/, 1)[0]
   if (!raw || /[{}`\n]|^(?:[\w+.-]+:|[/\\]{2})/.test(raw)) return
   const unescaped = raw.replace(/\\([!-/:-@[-`{-~])/g, '$1')
-  let decoded = unescaped
-  try { decoded = decodeURIComponent(unescaped) } catch {}
+  let decoded: string
+  try { decoded = decodeURIComponent(unescaped) } catch { decoded = unescaped }
   if (!/[\r\n]/.test(decoded)) return resolvePath(path, decoded, root)
 }
 

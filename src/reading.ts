@@ -282,7 +282,7 @@ export function adaptReading(plugin: Plugin, navigation: Navigation, projects: P
         event.preventDefault()
         event.stopPropagation()
         previews.close()
-        navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, currentModel()?.doc)
+        void navigation.follow(id, ctx.sourcePath, event.ctrlKey || event.metaKey, currentModel()?.doc)
       }
     }
     if (!container) for (const link of el.querySelectorAll<HTMLElement>('[data-qmd-cite]')) {

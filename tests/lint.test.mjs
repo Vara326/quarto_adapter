@@ -38,6 +38,11 @@ test('识别行内图像、引用式图像、嵌套链接、根路径和 Obsidia
   ])
 })
 
+test('图片路径中的百分号无法解码时保留原文件名', () => {
+  const inputs = scan(['![进度](../figs/100%.png)'])
+  assert.deepEqual([...inputs.images.keys()], ['book/figs/100%.png'])
+})
+
 test('代码围栏和软换行中的示例、公式、注释、网址、转义和属性值不触发诊断', () => {
   const inputs = scan(['---', 'title: "@unused"', '---', '# 章节 {#sec-main title="@fake"}', '',
     'a@b.com \\@escaped https://example.org/@user 和 `示例', '@fig-code ![假图](fake.png)`。',

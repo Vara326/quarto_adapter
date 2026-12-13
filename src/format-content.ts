@@ -81,7 +81,8 @@ function format(text: string) {
       lines[i] = prefix + protect(heading.slice(prefix.length))
       for (let j = i + 1; j <= wrapped.end; j++) lines[j] = ''
       i = wrapped.end
-    } else lines[i] = lines[i].replace(/(?<=[^\s#])#+(?=[ \t]*(?:\{|\r?$))/g, protect)
+    } else lines[i] = lines[i].replace(/([^\s#])(#+)(?=[ \t]*(?:\{|\r?$))/g,
+      (_, preceding: string, hashes: string) => preceding + protect(hashes))
   }
   if (!protectedText.length) return panache(text)
   const result = panache(lines.join('\n'))

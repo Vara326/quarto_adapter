@@ -93,7 +93,7 @@ export function quartoEditor(navigation: Navigation, projects: ProjectFiles) {
         window.clearTimeout(this.timer)
         this.signal()
       }
-      navigation.follow(id, this.path, event.metaKey || event.ctrlKey, this.doc)
+      void navigation.follow(id, this.path, event.metaKey || event.ctrlKey, this.doc)
     }
     private openResource = (path: string, event: MouseEvent) => navigation.openResource(path, this.path, event.metaKey || event.ctrlKey)
 
